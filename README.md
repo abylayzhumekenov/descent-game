@@ -11,6 +11,8 @@ memory, and wiring are free. That single rule makes the game about real
 trade-offs: a cheap compass step versus a 3-eval finite-difference gradient, a
 9-eval Hessian versus a quasi-Newton update, a fixed step versus a line search.
 
+**Play online:** <https://abylayzhumekenov.github.io/descent-game/>
+
 ## Run it
 
 No installs, no dependencies, no virtualenv.
