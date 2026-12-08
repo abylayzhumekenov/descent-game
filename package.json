@@ -1,0 +1,11 @@
+{
+  "name": "descent-game",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A 2D numerical optimization playground. Zero dependencies.",
+  "scripts": {
+    "test": "node tools/test.mjs",
+    "calibrate": "node tools/calibrate.mjs"
+  }
+}
