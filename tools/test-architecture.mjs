@@ -107,9 +107,24 @@ assert.equal(starsFor({ par: [100, 50, 20] }, 80), 1);
   assert.equal(instantiateLevel(LEVEL_BY_ID.l1, 111).start, LEVEL_BY_ID.l1.start, 'campaign is deterministic');
 }
 
+// Level 2 must actually probe both axes and be clearable with its starter.
+{
+  const level = LEVEL_BY_ID.l2;
+  const graph = starterGraph(level);
+  const axes = graph.nodes
+    .filter((n) => n.block === 'vec_basis')
+    .map((n) => n.params.axis)
+    .sort();
+  assert.deepEqual(axes, [0, 1], 'Axis Probe should use both basis axes');
+  const engine = new Engine(level, graph);
+  engine.runAll();
+  assert.equal(engine.result().reached, true, 'Axis Probe starter should clear the level');
+}
+
 console.log('  ok  full library is derived from block metadata');
 console.log('  ok  level palettes name real blocks');
 console.log('  ok  modes, availability and stars are pure rules');
 console.log('  ok  workshop variants re-seed per attempt');
+console.log('  ok  Axis Probe probes both axes and clears');
 console.log('  ok  a level can be added as data');
 console.log('  ok  a mechanism can be added as a definition\n');

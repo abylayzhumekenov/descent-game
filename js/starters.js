@@ -86,8 +86,6 @@ function buildStarter(level) {
         selF,
         cmpF,
         accX,
-        // The final accept is intentionally left unwired: the player connects
-        // the accepted point to Next x.
         n('x_sink', 1860, 400, {}, 'sink'),
       ],
       edges: [
@@ -422,5 +420,15 @@ function buildStarter(level) {
 export function starterGraph(level) {
   const g = buildStarter(level);
   return { channels: [], ...g, channels: g.channels || [] };
+}
+
+/** Stable identity for a level's starter, used to invalidate stale saved solvers. */
+export function starterKey(level) {
+  const params = Object.keys(level || {})
+    .filter((k) => k.startsWith('starter') && k !== 'starterVersion')
+    .sort()
+    .map((k) => `${k}=${level[k]}`)
+    .join(',');
+  return `${level?.template || 'none'}|${level?.starterVersion ?? 1}|${params}`;
 }
 

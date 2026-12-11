@@ -72,16 +72,24 @@ export function loadSolver(levelId) {
   return normaliseSolverRecord(loadSolvers()[levelId]);
 }
 
+export function loadSolverRecord(levelId) {
+  const record = loadSolvers()[levelId];
+  const graph = normaliseSolverRecord(record);
+  if (!graph) return null;
+  return { graph, starterKey: record?.starterKey };
+}
+
 export function hasSolver(levelId) {
   return !!loadSolver(levelId);
 }
 
-export function saveSolver(levelId, graph) {
+export function saveSolver(levelId, graph, starterKey) {
   if (!levelId || !graph) return false;
   const all = loadSolvers();
   all[levelId] = {
     schemaVersion: SCHEMA_VERSION,
     savedAt: Date.now(),
+    starterKey,
     graph: {
       nodes: graph.nodes,
       edges: graph.edges,

@@ -1,6 +1,6 @@
 // Application shell: level select, play screen, palette, playback, scoring.
 
-import { LEVELS, LEVEL_BY_ID, CHAPTERS, FULL_BLOCKS, EXTRA_PRIMITIVES, starterGraph } from './levels.js';
+import { LEVELS, LEVEL_BY_ID, CHAPTERS, FULL_BLOCKS, EXTRA_PRIMITIVES, starterGraph, starterKey } from './levels.js';
 import { levelUnlocked, starsFor, showsStars, modeOf } from './rules.js';
 import { instantiateLevel } from './variants.js';
 import { CATEGORY_ORDER } from './blocks.js';
@@ -15,7 +15,7 @@ import {
   initStorage,
   loadProgress,
   saveProgress,
-  loadSolver,
+  loadSolverRecord,
   loadSolvers,
   saveSolver,
   deleteSolver,
@@ -524,9 +524,20 @@ function renderPlay(root) {
     onLayout: () => scheduleSolverSave(),
   });
   updateAvailableBlocks();
-  const saved = loadSolver(level.id);
-  state.graph = saved && validateGraph(saved).length === 0 ? saved : starterGraph(level);
-  state.restoredSaved = !!saved;
+  const record = loadSolverRecord(level.id);
+  const saved = record?.graph;
+  const expectedKey = starterKey(level);
+  const stale =
+    !!record &&
+    (record.starterKey !== undefined
+      ? record.starterKey !== expectedKey
+      : (level.starterVersion ?? 1) > 1);
+  state.graph = !stale && saved && validateGraph(saved).length === 0 ? saved : starterGraph(level);
+  state.restoredSaved = !!saved && !stale;
+  if (stale) {
+    deleteSolver(level.id);
+    toast('Starter updated; loaded the new starter for this level.');
+  }
   state.editor.setGraph(state.graph);
 
   if (!isWorkshopLevel(level)) {
@@ -1501,7 +1512,7 @@ function flushSolverSave() {
   if (!state.levelId || !state.editor) return;
   clearTimeout(state.solverSaveTimer);
   state.solverSaveTimer = null;
-  saveSolver(state.levelId, state.editor.getGraph());
+  saveSolver(state.levelId, state.editor.getGraph(), starterKey(currentLevel()));
 }
 
 function resetRun() {
