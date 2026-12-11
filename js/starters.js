@@ -54,6 +54,72 @@ function buildStarter(level) {
     return { nodes, edges };
   }
 
+  if (level.template === 'probe_axes') {
+    const f = n('f', 220, 40, {}, 'f');
+    const hx = n('num_const', 220, 140, { v: -(level.starterStep ?? 0.5) }, 'hx');
+    const hy = n('num_const', 220, 240, { v: -(level.starterStep ?? 0.5) }, 'hy');
+    const bx = n('vec_basis', 420, 140, { axis: 0 }, 'bx');
+    const by = n('vec_basis', 420, 240, { axis: 1 }, 'by');
+    const ax = n('vec_add', 620, 100, {}, 'ax');
+    const ay = n('vec_add', 620, 240, {}, 'ay');
+    const px = n('probe', 820, 100, {}, 'px');
+    const py = n('probe', 820, 240, {}, 'py');
+    const cmp = n('num_cmp', 1020, 170, {}, 'cmp');
+    const selX = n('vec_select', 1220, 100, {}, 'selX');
+    const selF = n('num_select', 1220, 240, {}, 'selF');
+    const cmpF = n('num_cmp', 1420, 170, {}, 'cmpF');
+    const accX = n('vec_select', 1620, 100, {}, 'accX');
+    return {
+      nodes: [
+        n('x_src', 20, 200, {}, 'src'),
+        f,
+        hx,
+        hy,
+        bx,
+        by,
+        ax,
+        ay,
+        px,
+        py,
+        cmp,
+        selX,
+        selF,
+        cmpF,
+        accX,
+        // The final accept is intentionally left unwired: the player connects
+        // the accepted point to Next x.
+        n('x_sink', 1860, 400, {}, 'sink'),
+      ],
+      edges: [
+        e('src', 'x', 'f', 'x'),
+        e('hx', 'v', 'bx', 'h'),
+        e('hy', 'v', 'by', 'h'),
+        e('src', 'x', 'ax', 'a'),
+        e('bx', 'v', 'ax', 'b'),
+        e('src', 'x', 'ay', 'a'),
+        e('by', 'v', 'ay', 'b'),
+        e('ax', 'v', 'px', 'x'),
+        e('bx', 'v', 'px', 'd'),
+        e('ay', 'v', 'py', 'x'),
+        e('by', 'v', 'py', 'd'),
+        e('px', 'f', 'cmp', 'a'),
+        e('py', 'f', 'cmp', 'b'),
+        e('cmp', 'v', 'selX', 'c'),
+        e('ax', 'v', 'selX', 'a'),
+        e('ay', 'v', 'selX', 'b'),
+        e('cmp', 'v', 'selF', 'c'),
+        e('px', 'f', 'selF', 'a'),
+        e('py', 'f', 'selF', 'b'),
+        e('selF', 'v', 'cmpF', 'a'),
+        e('f', 'f', 'cmpF', 'b'),
+        e('cmpF', 'v', 'accX', 'c'),
+        e('selX', 'v', 'accX', 'a'),
+        e('src', 'x', 'accX', 'b'),
+        e('accX', 'v', 'sink', 'x'),
+      ],
+    };
+  }
+
   if (level.template === 'compass') {
     const compass = n('compass', 240, 170, { delta0: 0.5 }, 'compass');
     return {

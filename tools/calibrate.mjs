@@ -316,8 +316,8 @@ const add = (levelId, graph, label) => rows.push(run(levelId, graph, label));
 // Chapter 1
 add('l1', probeFixed(-0.5, 0), 'probe −e₁');
 add('l1', starterGraph(LEVEL_BY_ID.l1), 'starter (unwired)');
-add('l2', starterGraph(LEVEL_BY_ID.l2), 'starter (x only)');
-add('l2', compass(0.5), 'axis sweep δ=0.5');
+add('l2', starterGraph(LEVEL_BY_ID.l2), 'starter (unwired)');
+add('l2', compass(0.2), 'axis sweep δ=0.2');
 add('l2r', starterGraph(LEVEL_BY_ID.l2r), 'random δ=0.5 (starter)');
 for (const d of [0.1, 0.25, 0.5]) add('l2r', randomSearch(d), `random δ=${d}`);
 add('l2s', starterGraph(LEVEL_BY_ID.l2s), 'random δ=0.4 (starter)');
