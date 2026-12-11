@@ -1,8 +1,10 @@
 // Application shell: level select, play screen, palette, playback, scoring.
 
-import { LEVELS, LEVEL_BY_ID, CHAPTERS, starterGraph } from './levels.js';
+import { LEVELS, LEVEL_BY_ID, CHAPTERS, FULL_BLOCKS, starterGraph } from './levels.js';
 import { CATEGORY_ORDER } from './blocks.js';
-import { getBlockDef, allCustomBlocks, initCustomBlocks, removeCustomBlock } from './custom.js';
+import { getBlockDef, allCustomBlocks, initCustomBlocks, removeCustomBlock, loopSelectionInfo } from './custom.js';
+import { RECIPES, detectRecipe } from './recipes.js';
+import { isSandboxLevel, availableBlockIds } from './unlocks.js';
 import { Engine, validateGraph } from './engine.js';
 import { ContourMap, renderThumbnail } from './contour.js';
 import { GraphEditor } from './editor.js';
@@ -55,7 +57,51 @@ function levelIndexOf(id) {
 }
 
 function isUnlocked(i) {
-  return i === 0 || !!state.progress[LEVELS[i - 1].id]?.cleared;
+  if (i <= 0) return true;
+  const prev = LEVELS[i - 1];
+  const cur = LEVELS[i];
+  return !!state.progress[prev?.id]?.cleared || !!state.progress[cur?.id]?.cleared;
+}
+
+function unlockedRecipes() {
+  const flags = state.progress.recipes || {};
+  return RECIPES.filter((r) => flags[r.id]);
+}
+
+function isRecipeUnlocked(id) {
+  return !!state.progress.recipes?.[id];
+}
+
+function currentAvailableBlocks(level) {
+  return availableBlockIds(level, {
+    recipes: unlockedRecipes().map((r) => r.blockId),
+    custom: allCustomBlocks().map((d) => d.id),
+  });
+}
+
+function toast(message, actionLabel, onAction) {
+  let root = document.getElementById('toast-root');
+  if (!root) {
+    root = h('div', 'toast-root');
+    root.id = 'toast-root';
+    document.body.append(root);
+  }
+  const el = h('div', 'toast');
+  el.append(h('span', 'toast-msg', message));
+  if (actionLabel && onAction) {
+    const action = h('button', 'toast-action', actionLabel);
+    action.type = 'button';
+    action.addEventListener('click', () => {
+      onAction();
+      el.remove();
+    });
+    el.append(action);
+  }
+  root.append(el);
+  setTimeout(() => {
+    el.classList.add('toast-out');
+    setTimeout(() => el.remove(), 300);
+  }, 5000);
 }
 
 function starsFor(level, evals) {
@@ -278,7 +324,11 @@ function renderPlay(root) {
 
   const title = h('div', 'play-title');
   title.append(
-    h('span', 'chapter-tag', `CH ${level.chapter} · ${chapter.title.toUpperCase()}`),
+    h(
+      'span',
+      'chapter-tag',
+      `CH ${level.chapter} · ${chapter.title.toUpperCase()}${level.sandbox ? ' · SANDBOX' : ''}`,
+    ),
     h('h1', '', level.name),
   );
 
@@ -356,11 +406,44 @@ function renderPlay(root) {
     openGroupDialog();
   });
   if (level.allowCustom === false) groupBtn.classList.add('hidden');
+  const loopBtn = h('button', 'btn ghost group-btn loop-btn', '⟳ loop');
+  loopBtn.type = 'button';
+  loopBtn.title = 'Create a loop block from the selected body (Sandbox)';
+  loopBtn.addEventListener('click', () => {
+    const ids = state.editor?.getSelection() || [];
+    if (ids.length < 2) {
+      alert('Shift-click at least two blocks to form a loop body.');
+      return;
+    }
+    const info = loopSelectionInfo(state.editor.getGraph(), ids);
+    if (info.error) {
+      alert(info.error);
+      return;
+    }
+    if (!info.hasStop) {
+      alert('Place one Loop stop block inside the body and wire the stop condition into it.');
+      return;
+    }
+    openLoopDialog();
+  });
+  if (!level.sandbox || level.allowCustom === false) loopBtn.classList.add('hidden');
+  const ifBtn = h('button', 'btn ghost group-btn branch-btn', '⑂ if');
+  ifBtn.type = 'button';
+  ifBtn.title = 'Create a conditional block from the selected body (Sandbox)';
+  ifBtn.addEventListener('click', () => {
+    const ids = state.editor?.getSelection() || [];
+    if (ids.length < 2) {
+      alert('Shift-click at least two blocks to form a branch body.');
+      return;
+    }
+    openBranchDialog();
+  });
+  if (!level.sandbox || level.allowCustom === false) ifBtn.classList.add('hidden');
   const starterBtn = h('button', 'btn ghost starter-btn', '↺ starter');
   starterBtn.type = 'button';
   starterBtn.title = 'Reset the solver to the starter graph';
   starterBtn.addEventListener('click', () => resetSolver());
-  graphHeadRight.append(graphStatus, groupBtn, starterBtn);
+  graphHeadRight.append(graphStatus, groupBtn, loopBtn, ifBtn, starterBtn);
   graphHead.append(graphHeadRight);
   const channelBar = h('div', 'channel-bar');
   const editorHost = h('div', 'editor-host');
@@ -435,6 +518,21 @@ function renderPlay(root) {
   state.restoredSaved = !!saved;
   state.editor.setGraph(state.graph);
 
+  if (!isSandboxLevel(level)) {
+    const available = currentAvailableBlocks(level);
+    const offModel = state.graph.nodes.some((n) => {
+      const def = getBlockDef(n.block);
+      return def && !def.special && !def.managed && !def.internal && !available.has(n.block);
+    });
+    if (offModel) {
+      toast(
+        'This saved solver uses Sandbox blocks. Reset it for the Essentials-only challenge.',
+        'Reset',
+        resetSolver,
+      );
+    }
+  }
+
   renderPalette();
   renderChannels();
   showInspector(null);
@@ -481,10 +579,12 @@ function renderPalette() {
     count += 1;
   };
 
+  const essential = new Set(level.blocks);
+  host.append(h('div', 'pal-tier', 'Essentials'));
   for (const cat of CATEGORY_ORDER) {
     const ids = level.blocks.filter((id) => {
       const def = getBlockDef(id);
-      return def && !def.special && def.cat === cat;
+      return def && !def.special && !def.internal && def.cat === cat;
     });
     if (!ids.length) continue;
     const group = h('div', 'pal-group');
@@ -496,17 +596,66 @@ function renderPalette() {
     host.append(group);
   }
 
-  if (level.allowCustom !== false) {
-    const customs = allCustomBlocks();
-    if (customs.length) {
+  const sandbox = isSandboxLevel(level);
+  const available = currentAvailableBlocks(level);
+  const recipeBlocks = new Set(unlockedRecipes().map((r) => r.blockId));
+  const recipes = unlockedRecipes().filter((r) => !essential.has(r.blockId));
+
+  if (sandbox) {
+    const libraryGroups = [];
+    for (const cat of CATEGORY_ORDER) {
+      const ids = [...available].filter((id) => {
+        if (essential.has(id) || recipeBlocks.has(id)) return false;
+        const def = getBlockDef(id);
+        return def && !def.special && !def.internal && def.cat === cat;
+      });
+      if (!ids.length) continue;
       const group = h('div', 'pal-group');
-      group.append(h('h5', '', 'Custom'));
-      for (const def of customs) {
-        const bdef = getBlockDef(def.id);
-        if (bdef) addPaletteItem(group, def.id, bdef, true);
-      }
-      host.append(group);
+      group.append(h('h5', '', cat));
+      for (const id of ids) addPaletteItem(group, id, getBlockDef(id), false);
+      libraryGroups.push(group);
     }
+    if (level.allowCustom !== false) {
+      const customs = allCustomBlocks();
+      if (customs.length) {
+        const group = h('div', 'pal-group');
+        group.append(h('h5', '', 'Custom'));
+        for (const def of customs) {
+          const bdef = getBlockDef(def.id);
+          if (bdef) addPaletteItem(group, def.id, bdef, true);
+        }
+        libraryGroups.push(group);
+      }
+    }
+    if (recipes.length) {
+      const group = h('div', 'pal-group');
+      group.append(h('h5', '', 'Recipes'));
+      for (const recipe of recipes) {
+        const bdef = getBlockDef(recipe.blockId);
+        if (bdef) addPaletteItem(group, recipe.blockId, bdef, false);
+      }
+      libraryGroups.push(group);
+    }
+    if (libraryGroups.length) {
+      const library = h('div', 'pal-library');
+      library.hidden = true;
+      const toggle = h('button', 'pal-tier-toggle', '▸ Library');
+      toggle.type = 'button';
+      toggle.addEventListener('click', () => {
+        library.hidden = !library.hidden;
+        toggle.textContent = `${library.hidden ? '▸' : '▾'} Library`;
+      });
+      library.append(...libraryGroups);
+      host.append(toggle, library);
+    }
+  } else if (recipes.length) {
+    const group = h('div', 'pal-group');
+    group.append(h('h5', '', 'Discovered'));
+    for (const recipe of recipes) {
+      const bdef = getBlockDef(recipe.blockId);
+      if (bdef) addPaletteItem(group, recipe.blockId, bdef, false);
+    }
+    host.append(group);
   }
 
   const legend = h('div', 'pal-legend');
@@ -528,11 +677,7 @@ function renderPalette() {
 function updateAvailableBlocks() {
   const level = LEVEL_BY_ID[state.levelId];
   if (!level || !state.editor) return;
-  const ids = [...level.blocks];
-  if (level.allowCustom !== false) {
-    for (const def of allCustomBlocks()) ids.push(def.id);
-  }
-  state.editor.setAvailableBlocks(ids);
+  state.editor.setAvailableBlocks([...currentAvailableBlocks(level)]);
 }
 
 function removeCustomBlockFlow(id) {
@@ -543,8 +688,12 @@ function removeCustomBlockFlow(id) {
     alert(`"${def.name}" is used in the current solver. Remove it there first.`);
     return;
   }
+  const defNodes = (d) =>
+    d.control
+      ? [...(d.control.body?.nodes || []), ...(d.control.setup?.nodes || [])]
+      : d.nodes || [];
   const usedInCustom = allCustomBlocks().some(
-    (d) => d.id !== id && (d.nodes || []).some((n) => n.block === id),
+    (d) => d.id !== id && defNodes(d).some((n) => n.block === id),
   );
   if (usedInCustom) {
     alert(`"${def.name}" is used inside another custom block. Remove that block first.`);
@@ -567,12 +716,16 @@ function removeCustomBlockFlow(id) {
 
 function openGroupDialog() {
   closeHelp();
+  const sandbox = isSandboxLevel(LEVEL_BY_ID[state.levelId]);
   const root = document.getElementById('modal-root');
   const overlay = h('div', 'modal-overlay');
   const modal = h('div', 'modal channel-modal');
 
   const head = h('div', 'modal-head');
-  head.append(h('span', 'kicker', 'COMPOSE'), h('h2', '', 'Group into a custom block'));
+  head.append(
+    h('span', 'kicker', 'COMPOSE'),
+    h('h2', '', sandbox ? 'Group into a custom block' : 'Group / discover a recipe'),
+  );
   const close = h('button', 'btn icon', '×');
   close.type = 'button';
   close.addEventListener('click', () => closeHelp());
@@ -583,7 +736,9 @@ function openGroupDialog() {
     h(
       'p',
       'channel-help',
-      'The selected blocks become one reusable block. Inputs come from wires entering the selection; outputs go to wires leaving it. Internal state channels stay inside the block and are scoped per copy.',
+      sandbox
+        ? 'The selected blocks become one reusable block. Inputs come from wires entering the selection; outputs go to wires leaving it. Internal state channels stay inside the block and are scoped per copy.'
+        : 'Campaign levels use Essentials plus discovered recipes. This custom block is saved for Sandbox/Field Tests; if it matches a known recipe, that recipe is added to your campaign pool.',
     ),
   );
 
@@ -605,7 +760,7 @@ function openGroupDialog() {
   const cancel = h('button', 'btn', 'Cancel');
   cancel.type = 'button';
   cancel.addEventListener('click', () => closeHelp());
-  const add = h('button', 'btn primary', 'Create block');
+  const add = h('button', 'btn primary', sandbox ? 'Create block' : 'Save & discover');
   add.type = 'button';
   actions.append(cancel, add);
   body.append(nameRow, descRow, error, actions);
@@ -617,9 +772,26 @@ function openGroupDialog() {
       error.textContent = res.error;
       return;
     }
+    const recipe = detectRecipe(res.def);
+    const fresh = recipe && !isRecipeUnlocked(recipe.id);
+    if (fresh) {
+      state.progress.recipes = { ...(state.progress.recipes || {}), [recipe.id]: true };
+      saveProgress(state.progress);
+    }
     closeHelp();
     renderPalette();
     updateAvailableBlocks();
+    if (fresh) {
+      const where = isSandboxLevel(LEVEL_BY_ID[state.levelId]) ? 'added to Library' : 'added to your campaign recipes';
+      toast(`Recipe discovered: ${recipe.name} — ${where}`, 'Undo', () => {
+        delete state.progress.recipes[recipe.id];
+        saveProgress(state.progress);
+        renderPalette();
+        updateAvailableBlocks();
+      });
+    } else if (!recipe && !sandbox) {
+      toast('Custom block saved to the Sandbox library');
+    }
   });
 
   modal.append(head, body);
@@ -631,17 +803,253 @@ function openGroupDialog() {
   setTimeout(() => nameInput.focus(), 30);
 }
 
+function openLoopDialog() {
+  closeHelp();
+  const root = document.getElementById('modal-root');
+  const overlay = h('div', 'modal-overlay');
+  const modal = h('div', 'modal channel-modal');
+
+  const head = h('div', 'modal-head');
+  head.append(h('span', 'kicker', 'COMPOSE'), h('h2', '', 'Create a loop block'));
+  const close = h('button', 'btn icon', '×');
+  close.type = 'button';
+  close.addEventListener('click', () => closeHelp());
+  head.append(close);
+
+  const body = h('div', 'modal-body');
+  body.append(
+    h(
+      'p',
+      'channel-help',
+      'The selected blocks become the loop body. Wire one Loop stop block to the condition that should end the loop; its value is used as done. The body’s internal channels become loop state and the block is available in the Sandbox.',
+    ),
+  );
+
+  const nameRow = h('div', 'form-row');
+  const nameInput = h('input');
+  nameInput.type = 'text';
+  nameInput.value = 'Loop block';
+  nameInput.placeholder = 'Line search body';
+  nameRow.append(h('label', '', 'name'), nameInput);
+
+  const iterRow = h('div', 'form-row');
+  const iterInput = h('input');
+  iterInput.type = 'number';
+  iterInput.min = '1';
+  iterInput.max = '64';
+  iterInput.step = '1';
+  iterInput.value = '20';
+  iterRow.append(h('label', '', 'max iterations'), iterInput);
+
+  const descRow = h('div', 'form-row');
+  const descInput = h('input');
+  descInput.type = 'text';
+  descInput.placeholder = 'repeats a trial until done';
+  descRow.append(h('label', '', 'note'), descInput);
+
+  const error = h('p', 'form-error', '');
+  const actions = h('div', 'modal-actions');
+  const cancel = h('button', 'btn', 'Cancel');
+  cancel.type = 'button';
+  cancel.addEventListener('click', () => closeHelp());
+  const add = h('button', 'btn primary', 'Create loop');
+  add.type = 'button';
+  actions.append(cancel, add);
+  body.append(nameRow, iterRow, descRow, error, actions);
+
+  add.addEventListener('click', () => {
+    const res = state.editor?.createLoopBlock(
+      nameInput.value.trim() || 'Loop block',
+      descInput.value.trim(),
+      parseFloat(iterInput.value),
+    );
+    if (!res) return;
+    if (res.error) {
+      error.textContent = res.error;
+      return;
+    }
+    const recipe = detectRecipe(res.def);
+    const fresh = recipe && !isRecipeUnlocked(recipe.id);
+    if (fresh) {
+      state.progress.recipes = { ...(state.progress.recipes || {}), [recipe.id]: true };
+      saveProgress(state.progress);
+    }
+    closeHelp();
+    renderPalette();
+    updateAvailableBlocks();
+    if (fresh) {
+      toast(`Recipe discovered: ${recipe.name} — added to Library`, 'Undo', () => {
+        delete state.progress.recipes[recipe.id];
+        saveProgress(state.progress);
+        renderPalette();
+        updateAvailableBlocks();
+      });
+    } else {
+      toast('Loop block created for the Sandbox');
+    }
+  });
+
+  modal.append(head, body);
+  overlay.append(modal);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeHelp();
+  });
+  root.append(overlay);
+  setTimeout(() => nameInput.focus(), 30);
+}
+
+function openBranchDialog() {
+  closeHelp();
+  const root = document.getElementById('modal-root');
+  const overlay = h('div', 'modal-overlay');
+  const modal = h('div', 'modal channel-modal');
+
+  const head = h('div', 'modal-head');
+  head.append(h('span', 'kicker', 'COMPOSE'), h('h2', '', 'Create a conditional block'));
+  const close = h('button', 'btn icon', '×');
+  close.type = 'button';
+  close.addEventListener('click', () => closeHelp());
+  head.append(close);
+
+  const body = h('div', 'modal-body');
+  body.append(
+    h(
+      'p',
+      'channel-help',
+      'The selected blocks become the then body. The block gains a cond input: a positive value runs the body, otherwise each output passes through its fallback input. Internal channels become branch state. The block is available in the Sandbox.',
+    ),
+  );
+
+  const nameRow = h('div', 'form-row');
+  const nameInput = h('input');
+  nameInput.type = 'text';
+  nameInput.value = 'Branch block';
+  nameInput.placeholder = 'Guarded update';
+  nameRow.append(h('label', '', 'name'), nameInput);
+
+  const descRow = h('div', 'form-row');
+  const descInput = h('input');
+  descInput.type = 'text';
+  descInput.placeholder = 'runs the body only when cond > 0';
+  descRow.append(h('label', '', 'note'), descInput);
+
+  const error = h('p', 'form-error', '');
+  const actions = h('div', 'modal-actions');
+  const cancel = h('button', 'btn', 'Cancel');
+  cancel.type = 'button';
+  cancel.addEventListener('click', () => closeHelp());
+  const add = h('button', 'btn primary', 'Create branch');
+  add.type = 'button';
+  actions.append(cancel, add);
+  body.append(nameRow, descRow, error, actions);
+
+  add.addEventListener('click', () => {
+    const res = state.editor?.createConditionalBlock(
+      nameInput.value.trim() || 'Branch block',
+      descInput.value.trim(),
+    );
+    if (!res) return;
+    if (res.error) {
+      error.textContent = res.error;
+      return;
+    }
+    closeHelp();
+    renderPalette();
+    updateAvailableBlocks();
+    toast('Conditional block created for the Sandbox');
+  });
+
+  modal.append(head, body);
+  overlay.append(modal);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeHelp();
+  });
+  root.append(overlay);
+  setTimeout(() => nameInput.focus(), 30);
+}
+
+function openControlBodyDialog(def) {
+  const control = def.definition?.control || def.control;
+  if (!control) return;
+  const bodies =
+    control.kind === 'if'
+      ? [
+          ['then', control.then],
+          ['else', control.else],
+        ].filter(([, b]) => b)
+      : [['loop', control.body]].filter(([, b]) => b);
+  if (!bodies.length) return;
+  closeHelp();
+  const root = document.getElementById('modal-root');
+  const overlay = h('div', 'modal-overlay');
+  const modal = h('div', 'modal channel-modal');
+  const head = h('div', 'modal-head');
+  head.append(h('span', 'kicker', 'CONTROL'), h('h2', '', `${def.name} body`));
+  const close = h('button', 'btn icon', '×');
+  close.type = 'button';
+  close.addEventListener('click', () => closeHelp());
+  head.append(close);
+
+  const bodyEl = h('div', 'modal-body');
+  const renderBody = (label, body) => {
+    bodyEl.append(h('h3', '', label));
+    bodyEl.append(
+      h(
+        'p',
+        'channel-help',
+        `${body.nodes.length} blocks, ${body.edges.length} wires, ${(body.channels || []).length} channels. This is a read-only view.`,
+      ),
+    );
+    const nodeById = new Map(body.nodes.map((n) => [n.id, n]));
+    const name = (id) => {
+      const n = nodeById.get(id);
+      if (!n) return id;
+      const d = getBlockDef(n.block);
+      return `${d?.name || n.block}${n.params?.channel ? ` (${n.params.channel})` : ''}`;
+    };
+    bodyEl.append(h('p', 'channel-help', `Blocks: ${body.nodes.map((n) => name(n.id)).join(' · ')}`));
+    if ((body.channels || []).length) {
+      bodyEl.append(
+        h('p', 'channel-help', `Channels: ${body.channels.map((c) => `${c.id}:${c.type}`).join(' · ')}`),
+      );
+    }
+    bodyEl.append(
+      h(
+        'p',
+        'channel-help',
+        `Inputs: ${(body.inputs || []).map((p) => p.label).join(', ') || 'none'} · Outputs: ${(body.outputs || []).map((p) => p.label).join(', ') || 'none'}`,
+      ),
+    );
+    const wireList = h('div', 'channel-help');
+    wireList.append(h('strong', '', 'Wires'));
+    for (const e of body.edges) {
+      wireList.append(h('div', '', `${name(e.from)}.${e.fromPort} → ${name(e.to)}.${e.toPort}`));
+    }
+    bodyEl.append(wireList);
+  };
+  for (const [label, body] of bodies) renderBody(label, body);
+  modal.append(head, bodyEl);
+  overlay.append(modal);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeHelp();
+  });
+  root.append(overlay);
+}
+
 function catColor(cat) {
   return (
     {
       Custom: '#e6d7a8',
-      Evaluate: '#4fd1c5',
+      Evaluation: '#4fd1c5',
       Scalar: '#f2b544',
       Vector: '#7dd3c0',
       Matrix: '#b39ddb',
+      Context: '#8ab4f8',
       Step: '#f08a5d',
+      Search: '#e06c9f',
+      Optimizer: '#6ee7a8',
       State: '#e06c9f',
-      Update: '#8ab4f8',
+      Control: '#8498ad',
     }[cat] || '#8aa'
   );
 }
@@ -873,7 +1281,8 @@ function showInspector(id) {
   titleWrap.append(h('span', 'eyebrow', 'BLOCK'), h('h4', '', state.editor.nodeTitle(node, def)));
   const tags = h('div', 'inspector-tags');
   tags.append(h('span', 'inspector-tag', `cost ${def.cost}`));
-  if (def.shortcut) tags.append(h('span', 'inspector-tag shortcut', 'shortcut'));
+  if (def.composite) tags.append(h('span', 'inspector-tag shortcut', 'composite'));
+  if (def.control) tags.append(h('span', 'inspector-tag shortcut', 'control'));
   if (def.custom) tags.append(h('span', 'inspector-tag custom', 'custom'));
   if (def.managed) tags.append(h('span', 'inspector-tag', 'managed'));
   if (def.special && !def.managed) tags.append(h('span', 'inspector-tag', 'boundary'));
@@ -950,7 +1359,13 @@ function showInspector(id) {
     });
     actions.append(dup);
   }
-  if (def.custom) {
+  if (def.control) {
+    const view = h('button', 'btn', 'View body');
+    view.type = 'button';
+    view.addEventListener('click', () => openControlBodyDialog(def));
+    actions.append(view);
+  }
+  if (def.custom && !def.control) {
     const unpack = h('button', 'btn', 'Unpack into blocks');
     unpack.type = 'button';
     unpack.addEventListener('click', () => {
@@ -958,7 +1373,16 @@ function showInspector(id) {
     });
     actions.append(unpack);
   }
-  if (node.block === 'momentum' || node.block === 'bfgs') {
+  if (def.custom && def.control) {
+    const unpack = h('button', 'btn', 'Unpack body');
+    unpack.type = 'button';
+    unpack.title = 'Remove the loop block and restore its body for editing';
+    unpack.addEventListener('click', () => {
+      if (state.editor.unpackControlBlock(node.id)) showInspector(null);
+    });
+    actions.append(unpack);
+  }
+  if (def.composite) {
     const dec = h('button', 'btn', 'Decompose into primitives');
     dec.type = 'button';
     dec.addEventListener('click', () => {
@@ -1188,8 +1612,13 @@ function showResult() {
     const stars = h('div', 'result-stars');
     stars.append(starRow(earned, 'large'));
     const note = h('span', 'result-star-note');
-    const parText =
-      earned === 3 ? 'under par' : earned === 2 ? 'good efficiency' : 'within budget';
+    const parText = level.sandbox
+      ? 'sandbox personal best'
+      : earned === 3
+        ? 'under par'
+        : earned === 2
+          ? 'good efficiency'
+          : 'within budget';
     note.textContent = parText;
     stars.append(note);
     card.append(stars);
@@ -1300,9 +1729,10 @@ function openHelp() {
     ['01', 'Read the map', 'The terrain is the objective f(x, y). Bright rings are level sets. The green dashed ring is the target; the amber path is your solver.'],
     ['02', 'Wire a solver', 'Drag from an output port (right) to a matching input port (left). Ports are typed: amber = number, teal = vector, violet = matrix. Click a wire to remove it.'],
     ['03', 'Spend evaluations', 'Only blocks that query the objective cost budget. Arithmetic, memory, and wiring are free. The budget bar counts every unique f(x) evaluation.'],
-    ['04', 'Beat the par', 'Clear the target to earn a star. Use fewer evaluations for two or three. The starter solver always runs; making it cheaper is the game.'],
-    ['05', 'Inspect and decompose', 'Select any block to read its ports and parameters. State is explicit: a channel has a source that reads last iteration’s value and a sink that writes the next. Momentum and BFGS are shortcuts that can be decomposed into the primitive graph.'],
-    ['06', 'Keep and reuse', 'Your solver autosaves per level. Shift-click several blocks and press ⊞ group to save them as a reusable custom block. Ctrl/Cmd+Z undoes, Ctrl/Cmd+Shift+Z redoes, and Ctrl/Cmd+D duplicates the selected block.'],
+    ['04', 'Beat the par', 'Clear the target to earn a star. Use fewer evaluations for two or three. Each map starts from its own scaffold; making it work, or making it cheaper, is the game.'],
+    ['05', 'Inspect and decompose', 'Select any block to read its ports and parameters. State is explicit: a channel has a source that reads last iteration’s value and a sink that writes the next. Composite blocks — Momentum, BFGS, the gradient and Hessian stencils, the decaying step — can be decomposed into the primitive graph; the template the engine runs is the graph you see.'],
+    ['06', 'Keep and reuse', 'Your solver autosaves per level. Shift-click several blocks and press ⊞ group to save them as a custom block for the Sandbox. In campaign levels, grouping also discovers named recipes. In the Sandbox, place one Loop stop block in a body and press ⟳ loop to author a loop block; select a body and press ⑂ if to author a conditional block. Ctrl/Cmd+Z undoes, Ctrl/Cmd+Shift+Z redoes, and Ctrl/Cmd+D duplicates the selected block.'],
+    ['07', 'Discover recipes', 'Group a body that behaves like a named method — Momentum, Nesterov, CG, AdaGrad, RMSProp, Adam, Backtracking — and the recipe is added to your campaign pool. Campaign levels use Essentials + discovered recipes; Field Tests are the Sandbox with a foldable full Library.'],
   ];
   for (const [n, title, text] of steps) {
     const row = h('div', 'modal-step');

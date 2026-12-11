@@ -3,3 +3,13 @@ node_modules/
 _site/
 .npm-cache/
 *.log
+
+# local dev artifacts
+*.tmp
+*.out
+.cache/
+coverage/
+dist/
+tmp/
+.vscode/
+.idea/

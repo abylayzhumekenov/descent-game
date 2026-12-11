@@ -7,12 +7,6 @@
 // function (x, v, H, ...) -> (x', v', H', ...).
 
 import {
-  add,
-  sub,
-  scale,
-  dot,
-  norm,
-  norm2,
   matVec,
   matMul,
   matAdd,
@@ -23,7 +17,17 @@ import {
   inv2,
 } from './math.js';
 
-export const CATEGORY_ORDER = ['Evaluate', 'Vector', 'Scalar', 'Matrix', 'Step', 'State', 'Update'];
+export const CATEGORY_ORDER = [
+  'Evaluation',
+  'Scalar',
+  'Vector',
+  'Matrix',
+  'Context',
+  'Control',
+  'Step',
+  'Search',
+  'Optimizer',
+];
 
 const num = (key, label, desc, extra = {}) => ({ key, label, type: 'num', desc, ...extra });
 const vec = (key, label, desc, extra = {}) => ({ key, label, type: 'vec', desc, ...extra });
@@ -43,12 +47,103 @@ function numParam(params, key, fallback) {
   return Number.isFinite(v) ? v : fallback;
 }
 
+// A composite block is defined by a subgraph template, not by bespoke code.
+// The same template drives execution (engine.js) and expansion (decompose.js),
+// so there is one source of truth and no per-block decomposition cases.
+//
+// Template nodes may declare `bind: { templateParam: outerParamKey }` to pull a
+// parameter from the block instance. Channels may declare `initBind` similarly.
+const tn = (id, block, x, y, params = {}, bind = null) => ({
+  id,
+  block,
+  x,
+  y,
+  params,
+  ...(bind ? { bind } : {}),
+});
+const te = (from, fromPort, to, toPort) => ({ id: `${from}->${to}:${toPort}`, from, fromPort, to, toPort });
+
+// Componentwise vector sugar is mechanical: take components, apply the scalar
+// operation, reassemble. These builders keep the layer uniform and readable.
+function vecBinaryComposite(op) {
+  return {
+    nodes: [
+      tn('a0', 'vec_component', -520, 0, { axis: 0 }),
+      tn('a1', 'vec_component', -520, 100, { axis: 1 }),
+      tn('b0', 'vec_component', -520, 200, { axis: 0 }),
+      tn('b1', 'vec_component', -520, 300, { axis: 1 }),
+      tn('v0', op, -300, 0),
+      tn('v1', op, -300, 100),
+      tn('v', 'vec_from', -80, 50),
+    ],
+    edges: [
+      te('a0', 'n', 'v0', 'a'),
+      te('b0', 'n', 'v0', 'b'),
+      te('a1', 'n', 'v1', 'a'),
+      te('b1', 'n', 'v1', 'b'),
+      te('v0', 'v', 'v', 'x'),
+      te('v1', 'v', 'v', 'y'),
+    ],
+    inputs: [
+      {
+        key: 'a',
+        label: 'a',
+        type: 'vec',
+        targets: [
+          { node: 'a0', port: 'v' },
+          { node: 'a1', port: 'v' },
+        ],
+      },
+      {
+        key: 'b',
+        label: 'b',
+        type: 'vec',
+        targets: [
+          { node: 'b0', port: 'v' },
+          { node: 'b1', port: 'v' },
+        ],
+      },
+    ],
+    outputs: [{ key: 'v', label: 'v', type: 'vec', source: { node: 'v', port: 'v' } }],
+  };
+}
+
+function vecUnaryComposite(op) {
+  return {
+    nodes: [
+      tn('a0', 'vec_component', -420, 0, { axis: 0 }),
+      tn('a1', 'vec_component', -420, 100, { axis: 1 }),
+      tn('v0', op, -200, 0),
+      tn('v1', op, -200, 100),
+      tn('v', 'vec_from', 20, 50),
+    ],
+    edges: [
+      te('a0', 'n', 'v0', 'a'),
+      te('a1', 'n', 'v1', 'a'),
+      te('v0', 'v', 'v', 'x'),
+      te('v1', 'v', 'v', 'y'),
+    ],
+    inputs: [
+      {
+        key: 'a',
+        label: 'a',
+        type: 'vec',
+        targets: [
+          { node: 'a0', port: 'v' },
+          { node: 'a1', port: 'v' },
+        ],
+      },
+    ],
+    outputs: [{ key: 'v', label: 'v', type: 'vec', source: { node: 'v', port: 'v' } }],
+  };
+}
+
 export const BLOCKS = {
   /* ---------------- boundary / state ---------------- */
   x_src: {
     id: 'x_src',
     name: 'Current x',
-    cat: 'Evaluate',
+    cat: 'Evaluation',
     cost: '0',
     special: true,
     desc: 'The current iterate at the start of the iteration.',
@@ -61,7 +156,7 @@ export const BLOCKS = {
   x_sink: {
     id: 'x_sink',
     name: 'Next x',
-    cat: 'Evaluate',
+    cat: 'Evaluation',
     cost: '0',
     special: true,
     desc: 'The iterate handed to the next iteration.',
@@ -160,32 +255,42 @@ export const BLOCKS = {
   f: {
     id: 'f',
     name: 'f(x)',
-    cat: 'Evaluate',
+    cat: 'Evaluation',
     cost: '1',
     desc: 'One objective evaluation. Memoised within the iteration.',
     details: 'The fundamental budget unit. Evaluating the same point twice in one iteration costs once.',
     inputs: [vec('x', 'x', 'Point at which to evaluate the objective.')],
     outputs: [num('f', 'f', 'The objective value f(x).')],
-    compute: (ctx, i) => ({ f: ctx.f(i.x, 'f') }),
+    compute: (ctx, i) => ({ f: ctx.f(i.x) }),
   },
   probe: {
     id: 'probe',
     name: 'Probe',
-    cat: 'Evaluate',
+    cat: 'Evaluation',
     cost: '1',
     desc: 'Evaluate f at x + d. The raw material of 0th-order search.',
-    details: 'A single objective evaluation offset from a base point. Build coordinate search or random search from this.',
+    details:
+      'A definition over a + b and one f evaluation. It shifts the point by d, then queries the objective once.',
+    probeKind: 'probe',
     inputs: [
       vec('x', 'x', 'Base point.'),
       vec('d', 'd', 'Offset added before evaluation.'),
     ],
     outputs: [num('f', 'f', 'f(x + d).')],
-    compute: (ctx, i) => ({ f: ctx.f(add(i.x, i.d), 'probe') }),
+    composite: {
+      nodes: [tn('p', 'vec_add', 0, 0), tn('eval', 'f', 220, 0)],
+      edges: [te('p', 'v', 'eval', 'x')],
+      inputs: [
+        { key: 'x', label: 'x', type: 'vec', targets: [{ node: 'p', port: 'a' }] },
+        { key: 'd', label: 'd', type: 'vec', targets: [{ node: 'p', port: 'b' }] },
+      ],
+      outputs: [{ key: 'f', label: 'f', type: 'num', source: { node: 'eval', port: 'f' } }],
+    },
   },
   grad_fwd: {
     id: 'grad_fwd',
-    name: 'Gradient · forward FD',
-    cat: 'Evaluate',
+    name: 'Gradient · forward',
+    cat: 'Evaluation',
     cost: '3',
     desc: 'Forward finite differences. Costs 3 evals in 2D (shares f(x)).',
     details:
@@ -193,19 +298,60 @@ export const BLOCKS = {
     params: [pNum('h', 'h', 1e-4, 'Finite-difference step. Try 1e-6…1e-2.', { step: 1e-4, min: 0 })],
     inputs: [vec('x', 'x', 'Point at which to estimate the gradient.')],
     outputs: [vec('g', 'g', 'Estimated gradient.')],
-    compute: (ctx, i, p) => {
-      const h = Math.abs(numParam(p, 'h', 1e-4)) || 1e-4;
-      const x = i.x;
-      const f0 = ctx.f(x, 'fd');
-      const f1 = ctx.f([x[0] + h, x[1]], 'fd');
-      const f2 = ctx.f([x[0], x[1] + h], 'fd');
-      return { g: [(f1 - f0) / h, (f2 - f0) / h] };
+    composite: {
+      probeKind: 'fd',
+      nodes: [
+        tn('h', 'num_const', -520, 180, { v: 1e-4 }, { v: 'h' }),
+        tn('s1', 'vec_basis', -300, 300, { axis: 0 }),
+        tn('s2', 'vec_basis', -300, 410, { axis: 1 }),
+        tn('xp1', 'vec_add', -80, 300),
+        tn('xp2', 'vec_add', -80, 410),
+        tn('fx0', 'f', -80, 0),
+        tn('fx1', 'f', 140, 300),
+        tn('fx2', 'f', 140, 410),
+        tn('d1', 'num_sub', 360, 300),
+        tn('d2', 'num_sub', 360, 410),
+        tn('g1', 'num_div', 580, 300),
+        tn('g2', 'num_div', 580, 410),
+        tn('g', 'vec_from', 800, 360),
+      ],
+      edges: [
+        te('h', 'v', 's1', 'h'),
+        te('h', 'v', 's2', 'h'),
+        te('s1', 'v', 'xp1', 'b'),
+        te('s2', 'v', 'xp2', 'b'),
+        te('xp1', 'v', 'fx1', 'x'),
+        te('xp2', 'v', 'fx2', 'x'),
+        te('fx1', 'f', 'd1', 'a'),
+        te('fx0', 'f', 'd1', 'b'),
+        te('fx2', 'f', 'd2', 'a'),
+        te('fx0', 'f', 'd2', 'b'),
+        te('d1', 'v', 'g1', 'a'),
+        te('h', 'v', 'g1', 'b'),
+        te('d2', 'v', 'g2', 'a'),
+        te('h', 'v', 'g2', 'b'),
+        te('g1', 'v', 'g', 'x'),
+        te('g2', 'v', 'g', 'y'),
+      ],
+      inputs: [
+        {
+          key: 'x',
+          label: 'x',
+          type: 'vec',
+          targets: [
+            { node: 'fx0', port: 'x' },
+            { node: 'xp1', port: 'a' },
+            { node: 'xp2', port: 'a' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'g', label: 'g', type: 'vec', source: { node: 'g', port: 'v' } }],
     },
   },
   grad_central: {
     id: 'grad_central',
-    name: 'Gradient · central FD',
-    cat: 'Evaluate',
+    name: 'Gradient · central',
+    cat: 'Evaluation',
     cost: '4',
     desc: 'Central finite differences. Costs 4 evals in 2D, error O(h²).',
     details:
@@ -213,32 +359,113 @@ export const BLOCKS = {
     params: [pNum('h', 'h', 1e-4, 'Finite-difference step. Try 1e-6…1e-2.', { step: 1e-4, min: 0 })],
     inputs: [vec('x', 'x', 'Point at which to estimate the gradient.')],
     outputs: [vec('g', 'g', 'Estimated gradient.')],
-    compute: (ctx, i, p) => {
-      const h = Math.abs(numParam(p, 'h', 1e-4)) || 1e-4;
-      const [x, y] = i.x;
-      const fx1 = ctx.f([x + h, y], 'fd');
-      const fx0 = ctx.f([x - h, y], 'fd');
-      const fy1 = ctx.f([x, y + h], 'fd');
-      const fy0 = ctx.f([x, y - h], 'fd');
-      return { g: [(fx1 - fx0) / (2 * h), (fy1 - fy0) / (2 * h)] };
+    composite: {
+      probeKind: 'fd',
+      nodes: [
+        tn('h', 'num_const', -620, 200, { v: 1e-4 }, { v: 'h' }),
+        tn('two', 'num_const', 360, 480, { v: 2 }),
+        tn('s1', 'vec_basis', -400, 320, { axis: 0 }),
+        tn('s2', 'vec_basis', -400, 430, { axis: 1 }),
+        tn('xp1', 'vec_add', -180, 260),
+        tn('xm1', 'vec_sub', -180, 380),
+        tn('xp2', 'vec_add', -180, 480),
+        tn('xm2', 'vec_sub', -180, 600),
+        tn('fxp1', 'f', 40, 260),
+        tn('fxm1', 'f', 40, 380),
+        tn('fxp2', 'f', 40, 480),
+        tn('fxm2', 'f', 40, 600),
+        tn('dx1', 'num_sub', 260, 320),
+        tn('dx2', 'num_sub', 260, 540),
+        tn('h2', 'num_mul', 260, 440),
+        tn('g1', 'num_div', 480, 320),
+        tn('g2', 'num_div', 480, 540),
+        tn('g', 'vec_from', 700, 430),
+      ],
+      edges: [
+        te('h', 'v', 's1', 'h'),
+        te('h', 'v', 's2', 'h'),
+        te('s1', 'v', 'xp1', 'b'),
+        te('s1', 'v', 'xm1', 'b'),
+        te('s2', 'v', 'xp2', 'b'),
+        te('s2', 'v', 'xm2', 'b'),
+        te('xp1', 'v', 'fxp1', 'x'),
+        te('xm1', 'v', 'fxm1', 'x'),
+        te('xp2', 'v', 'fxp2', 'x'),
+        te('xm2', 'v', 'fxm2', 'x'),
+        te('fxp1', 'f', 'dx1', 'a'),
+        te('fxm1', 'f', 'dx1', 'b'),
+        te('fxp2', 'f', 'dx2', 'a'),
+        te('fxm2', 'f', 'dx2', 'b'),
+        te('h', 'v', 'h2', 'a'),
+        te('two', 'v', 'h2', 'b'),
+        te('dx1', 'v', 'g1', 'a'),
+        te('h2', 'v', 'g1', 'b'),
+        te('dx2', 'v', 'g2', 'a'),
+        te('h2', 'v', 'g2', 'b'),
+        te('g1', 'v', 'g', 'x'),
+        te('g2', 'v', 'g', 'y'),
+      ],
+      inputs: [
+        {
+          key: 'x',
+          label: 'x',
+          type: 'vec',
+          targets: [
+            { node: 'xp1', port: 'a' },
+            { node: 'xm1', port: 'a' },
+            { node: 'xp2', port: 'a' },
+            { node: 'xm2', port: 'a' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'g', label: 'g', type: 'vec', source: { node: 'g', port: 'v' } }],
     },
+  },
+  eval_grad: {
+    id: 'eval_grad',
+    name: '∇f(x)',
+    cat: 'Evaluation',
+    cost: '2',
+    desc: 'One exact-gradient evaluation. The order-1 analogue of f(x).',
+    details:
+      'A single order-1 oracle query. Finite-difference gradients are definitions built from three or four f(x) evaluations; this asks the oracle for the exact gradient instead.',
+    inputs: [vec('x', 'x', 'Point at which to query the gradient.')],
+    outputs: [vec('g', 'g', 'The exact gradient.')],
+    compute: (ctx, i) => ({ g: ctx.query(i.x, 1) }),
+  },
+  eval_hess: {
+    id: 'eval_hess',
+    name: '∇²f(x)',
+    cat: 'Evaluation',
+    cost: '4',
+    desc: 'One exact-Hessian evaluation. The order-2 analogue of f(x).',
+    details:
+      'A single order-2 oracle query. The finite-difference Hessian is a nine-evaluation stencil; this asks the oracle for exact curvature instead.',
+    inputs: [vec('x', 'x', 'Point at which to query the Hessian.')],
+    outputs: [mat('H', 'H', 'The exact Hessian.')],
+    compute: (ctx, i) => ({ H: ctx.query(i.x, 2) }),
   },
   grad_analytic: {
     id: 'grad_analytic',
-    name: 'Gradient · analytic',
-    cat: 'Evaluate',
+    name: 'Gradient · exact',
+    cat: 'Evaluation',
     cost: '2',
-    desc: 'Exact gradient sensor. Costs 2 evals, no differencing error, no h to tune.',
+    desc: 'Exact gradient sensor. One order-1 evaluation, no stencil.',
     details:
-      'Represents an analytic or autodiff gradient. It costs 2 evals but is exact, which matters when the target is tight or the objective is noisy.',
+      'A definition over a single ∇f(x) primitive. It is exact and costs 2 evals, which matters when the target is tight or the objective is noisy.',
     inputs: [vec('x', 'x', 'Point at which to evaluate the exact gradient.')],
     outputs: [vec('g', 'g', 'The exact gradient.')],
-    compute: (ctx, i) => ({ g: ctx.grad(i.x) }),
+    composite: {
+      nodes: [tn('q', 'eval_grad', 0, 0)],
+      edges: [],
+      inputs: [{ key: 'x', label: 'x', type: 'vec', targets: [{ node: 'q', port: 'x' }] }],
+      outputs: [{ key: 'g', label: 'g', type: 'vec', source: { node: 'q', port: 'g' } }],
+    },
   },
   hess_fd: {
     id: 'hess_fd',
     name: 'Hessian · FD',
-    cat: 'Evaluate',
+    cat: 'Evaluation',
     cost: '9',
     desc: 'Full 2×2 Hessian from 9 evaluations. Exact on quadratics.',
     details:
@@ -246,22 +473,115 @@ export const BLOCKS = {
     params: [pNum('h', 'h', 1e-3, 'Finite-difference step for second derivatives.', { step: 1e-3, min: 0 })],
     inputs: [vec('x', 'x', 'Point at which to estimate the Hessian.')],
     outputs: [mat('H', 'H', 'Estimated Hessian.')],
-    compute: (ctx, i, p) => {
-      const h = Math.abs(numParam(p, 'h', 1e-3)) || 1e-3;
-      const [x, y] = i.x;
-      const f00 = ctx.f([x, y], 'fd');
-      const fx1 = ctx.f([x + h, y], 'fd');
-      const fx0 = ctx.f([x - h, y], 'fd');
-      const fy1 = ctx.f([x, y + h], 'fd');
-      const fy0 = ctx.f([x, y - h], 'fd');
-      const fp1 = ctx.f([x + h, y + h], 'fd');
-      const fp0 = ctx.f([x + h, y - h], 'fd');
-      const fq1 = ctx.f([x - h, y + h], 'fd');
-      const fq0 = ctx.f([x - h, y - h], 'fd');
-      const hxx = (fx1 - 2 * f00 + fx0) / (h * h);
-      const hyy = (fy1 - 2 * f00 + fy0) / (h * h);
-      const hxy = (fp1 - fp0 - fq1 + fq0) / (4 * h * h);
-      return { H: [[hxx, hxy], [hxy, hyy]] };
+    composite: {
+      probeKind: 'fd',
+      nodes: [
+        tn('h', 'num_const', -900, 260, { v: 1e-3 }, { v: 'h' }),
+        tn('two', 'num_const', 100, 640, { v: 2 }),
+        tn('four', 'num_const', 320, 760, { v: 4 }),
+        tn('s1', 'vec_basis', -680, 380, { axis: 0 }),
+        tn('s2', 'vec_basis', -680, 490, { axis: 1 }),
+        tn('xp1', 'vec_add', -460, 320),
+        tn('xm1', 'vec_sub', -460, 440),
+        tn('yp1', 'vec_add', -460, 560),
+        tn('ym1', 'vec_sub', -460, 680),
+        tn('xpp', 'vec_add', -240, 320),
+        tn('xpm', 'vec_sub', -240, 440),
+        tn('xmp', 'vec_add', -240, 560),
+        tn('xmm', 'vec_sub', -240, 680),
+        tn('f00', 'f', -240, 120),
+        tn('fx1', 'f', -20, 320),
+        tn('fx0', 'f', -20, 440),
+        tn('fy1', 'f', -20, 560),
+        tn('fy0', 'f', -20, 680),
+        tn('fp1', 'f', 200, 320),
+        tn('fp0', 'f', 200, 440),
+        tn('fq1', 'f', 200, 560),
+        tn('fq0', 'f', 200, 680),
+        tn('twf', 'num_mul', 200, 120),
+        tn('ax1', 'num_sub', 420, 320),
+        tn('ax2', 'num_add', 640, 320),
+        tn('ay1', 'num_sub', 420, 560),
+        tn('ay2', 'num_add', 640, 560),
+        tn('h2', 'num_mul', 420, 200),
+        tn('hxx', 'num_div', 860, 320),
+        tn('hyy', 'num_div', 860, 560),
+        tn('c1', 'num_sub', 420, 440),
+        tn('c2', 'num_sub', 420, 680),
+        tn('cross', 'num_sub', 640, 700),
+        tn('fh2', 'num_mul', 640, 200),
+        tn('hxy', 'num_div', 860, 440),
+        tn('H', 'mat_from', 1080, 440),
+      ],
+      edges: [
+        te('h', 'v', 's1', 'h'),
+        te('h', 'v', 's2', 'h'),
+        te('s1', 'v', 'xp1', 'b'),
+        te('s1', 'v', 'xm1', 'b'),
+        te('s2', 'v', 'yp1', 'b'),
+        te('s2', 'v', 'ym1', 'b'),
+        te('xp1', 'v', 'xpp', 'a'),
+        te('xp1', 'v', 'xpm', 'a'),
+        te('s2', 'v', 'xpp', 'b'),
+        te('s2', 'v', 'xpm', 'b'),
+        te('xm1', 'v', 'xmp', 'a'),
+        te('xm1', 'v', 'xmm', 'a'),
+        te('s2', 'v', 'xmp', 'b'),
+        te('s2', 'v', 'xmm', 'b'),
+        te('xp1', 'v', 'fx1', 'x'),
+        te('xm1', 'v', 'fx0', 'x'),
+        te('yp1', 'v', 'fy1', 'x'),
+        te('ym1', 'v', 'fy0', 'x'),
+        te('xpp', 'v', 'fp1', 'x'),
+        te('xpm', 'v', 'fp0', 'x'),
+        te('xmp', 'v', 'fq1', 'x'),
+        te('xmm', 'v', 'fq0', 'x'),
+        te('f00', 'f', 'twf', 'a'),
+        te('two', 'v', 'twf', 'b'),
+        te('fx1', 'f', 'ax1', 'a'),
+        te('twf', 'v', 'ax1', 'b'),
+        te('ax1', 'v', 'ax2', 'a'),
+        te('fx0', 'f', 'ax2', 'b'),
+        te('fy1', 'f', 'ay1', 'a'),
+        te('twf', 'v', 'ay1', 'b'),
+        te('ay1', 'v', 'ay2', 'a'),
+        te('fy0', 'f', 'ay2', 'b'),
+        te('h', 'v', 'h2', 'a'),
+        te('h', 'v', 'h2', 'b'),
+        te('ax2', 'v', 'hxx', 'a'),
+        te('h2', 'v', 'hxx', 'b'),
+        te('ay2', 'v', 'hyy', 'a'),
+        te('h2', 'v', 'hyy', 'b'),
+        te('fp1', 'f', 'c1', 'a'),
+        te('fp0', 'f', 'c1', 'b'),
+        te('fq1', 'f', 'c2', 'a'),
+        te('fq0', 'f', 'c2', 'b'),
+        te('c1', 'v', 'cross', 'a'),
+        te('c2', 'v', 'cross', 'b'),
+        te('h2', 'v', 'fh2', 'a'),
+        te('four', 'v', 'fh2', 'b'),
+        te('cross', 'v', 'hxy', 'a'),
+        te('fh2', 'v', 'hxy', 'b'),
+        te('hxx', 'v', 'H', 'a'),
+        te('hxy', 'v', 'H', 'b'),
+        te('hxy', 'v', 'H', 'c'),
+        te('hyy', 'v', 'H', 'd'),
+      ],
+      inputs: [
+        {
+          key: 'x',
+          label: 'x',
+          type: 'vec',
+          targets: [
+            { node: 'f00', port: 'x' },
+            { node: 'xp1', port: 'a' },
+            { node: 'xm1', port: 'a' },
+            { node: 'yp1', port: 'a' },
+            { node: 'ym1', port: 'a' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'H', label: 'H', type: 'mat', source: { node: 'H', port: 'M' } }],
     },
   },
 
@@ -279,7 +599,7 @@ export const BLOCKS = {
   },
   num_add: {
     id: 'num_add',
-    name: 'Add · scalar',
+    name: 'a + b',
     cat: 'Scalar',
     cost: '0',
     desc: 'a + b',
@@ -287,9 +607,32 @@ export const BLOCKS = {
     outputs: [num('v', 'v', 'Sum.')],
     compute: (_c, i) => ({ v: (i.a || 0) + (i.b || 0) }),
   },
+  num_sub: {
+    id: 'num_sub',
+    name: 'a − b',
+    cat: 'Scalar',
+    cost: '0',
+    desc: 'a − b, as a + (−1)·b.',
+    details: 'Sugar over a · b and a + b. Subtraction is not a kernel primitive.',
+    inputs: [num('a', 'a', 'Left operand.'), num('b', 'b', 'Right operand.')],
+    outputs: [num('v', 'v', 'Difference.')],
+    composite: {
+      nodes: [
+        tn('neg', 'num_const', -220, 0, { v: -1 }),
+        tn('scaled', 'num_mul', 0, 0),
+        tn('sum', 'num_add', 220, 0),
+      ],
+      edges: [te('neg', 'v', 'scaled', 'b'), te('scaled', 'v', 'sum', 'b')],
+      inputs: [
+        { key: 'a', label: 'a', type: 'num', targets: [{ node: 'sum', port: 'a' }] },
+        { key: 'b', label: 'b', type: 'num', targets: [{ node: 'scaled', port: 'a' }] },
+      ],
+      outputs: [{ key: 'v', label: 'v', type: 'num', source: { node: 'sum', port: 'v' } }],
+    },
+  },
   num_mul: {
     id: 'num_mul',
-    name: 'Multiply · scalar',
+    name: 'a · b',
     cat: 'Scalar',
     cost: '0',
     desc: 'a · b',
@@ -297,9 +640,28 @@ export const BLOCKS = {
     outputs: [num('v', 'v', 'Product.')],
     compute: (_c, i) => ({ v: (i.a ?? 0) * (i.b ?? 0) }),
   },
+  num_neg: {
+    id: 'num_neg',
+    name: '−a',
+    cat: 'Scalar',
+    cost: '0',
+    desc: '−a, as (−1)·a.',
+    details: 'Sugar over a · b.',
+    inputs: [num('a', 'a', 'Value to negate.')],
+    outputs: [num('v', '−a', 'Negation.')],
+    composite: {
+      nodes: [
+        tn('neg', 'num_const', -200, 0, { v: -1 }),
+        tn('mul', 'num_mul', 20, 0),
+      ],
+      edges: [te('neg', 'v', 'mul', 'b')],
+      inputs: [{ key: 'a', label: 'a', type: 'num', targets: [{ node: 'mul', port: 'a' }] }],
+      outputs: [{ key: 'v', label: '−a', type: 'num', source: { node: 'mul', port: 'v' } }],
+    },
+  },
   num_div: {
     id: 'num_div',
-    name: 'Divide · scalar',
+    name: 'a / b',
     cat: 'Scalar',
     cost: '0',
     desc: 'a / b, with a guarded zero denominator.',
@@ -311,29 +673,153 @@ export const BLOCKS = {
       return { v: Math.abs(b) < 1e-12 ? 0 : (i.a ?? 0) / b };
     },
   },
-  num_min: {
-    id: 'num_min',
-    name: 'Min',
+  num_sqrt: {
+    id: 'num_sqrt',
+    name: '√a',
     cat: 'Scalar',
     cost: '0',
-    desc: 'The smaller of two numbers.',
+    desc: '√a, clamped at zero.',
+    details: 'The scalar nonlinearity behind norms, AdaGrad, RMSProp and Adam.',
+    inputs: [num('a', 'a', 'Non-negative value.')],
+    outputs: [num('v', '√a', 'Square root.')],
+    compute: (_c, i) => ({ v: Math.sqrt(Math.max(0, i.a ?? 0)) }),
+  },
+  num_abs: {
+    id: 'num_abs',
+    name: '|a|',
+    cat: 'Scalar',
+    cost: '0',
+    desc: '|a|, as max(a, −a).',
+    details: 'Sugar over −a and max(a,b).',
+    inputs: [num('a', 'a', 'Value.')],
+    outputs: [num('v', '|a|', 'Absolute value.')],
+    composite: {
+      nodes: [tn('neg', 'num_neg', -180, 0), tn('max', 'num_max', 40, 0)],
+      edges: [te('neg', 'v', 'max', 'b')],
+      inputs: [
+        {
+          key: 'a',
+          label: 'a',
+          type: 'num',
+          targets: [
+            { node: 'neg', port: 'a' },
+            { node: 'max', port: 'a' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'v', label: '|a|', type: 'num', source: { node: 'max', port: 'v' } }],
+    },
+  },
+  num_exp: {
+    id: 'num_exp',
+    name: 'eᵃ',
+    cat: 'Scalar',
+    cost: '0',
+    desc: 'eᵃ.',
+    details: 'Used by simulated-annealing acceptance and exponential schedules.',
+    inputs: [num('a', 'a', 'Exponent.')],
+    outputs: [num('v', 'eᵃ', 'Exponential.')],
+    compute: (_c, i) => ({ v: Math.exp(i.a ?? 0) }),
+  },
+  num_rand: {
+    id: 'num_rand',
+    name: 'U(0,1)',
+    cat: 'Context',
+    cost: '0',
+    desc: 'A uniform sample in [0, 1), deterministic from the level seed.',
+    details: 'The scalar random source. Random vectors and normal samples are definitions over it.',
+    inputs: [],
+    outputs: [num('v', 'u', 'Uniform sample.')],
+    compute: (ctx) => ({ v: ctx.random() }),
+  },
+  num_randn: {
+    id: 'num_randn',
+    name: 'N(0,1)',
+    cat: 'Context',
+    cost: '0',
+    desc: 'A standard-normal sample, deterministic from the level seed.',
+    details: 'Box–Muller from two uniforms. Used by evolution strategies and stochastic search.',
+    inputs: [],
+    outputs: [num('v', 'z', 'Normal sample.')],
+    compute: (ctx) => {
+      const u1 = Math.max(1e-12, ctx.random());
+      const u2 = ctx.random();
+      return { v: Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2) };
+    },
+  },
+  num_min: {
+    id: 'num_min',
+    name: 'min(a, b)',
+    cat: 'Scalar',
+    cost: '0',
+    desc: 'The smaller of two numbers, as select(a < b, a, b).',
+    details: 'Sugar over Compare and Select · scalar.',
     inputs: [num('a', 'a', 'First.'), num('b', 'b', 'Second.')],
     outputs: [num('v', 'v', 'min(a,b).')],
-    compute: (_c, i) => ({ v: Math.min(i.a, i.b) }),
+    composite: {
+      nodes: [tn('lt', 'num_cmp', -180, 0), tn('sel', 'num_select', 40, 0)],
+      edges: [te('lt', 'v', 'sel', 'c')],
+      inputs: [
+        {
+          key: 'a',
+          label: 'a',
+          type: 'num',
+          targets: [
+            { node: 'lt', port: 'a' },
+            { node: 'sel', port: 'a' },
+          ],
+        },
+        {
+          key: 'b',
+          label: 'b',
+          type: 'num',
+          targets: [
+            { node: 'lt', port: 'b' },
+            { node: 'sel', port: 'b' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'v', label: 'v', type: 'num', source: { node: 'sel', port: 'v' } }],
+    },
   },
   num_max: {
     id: 'num_max',
-    name: 'Max',
+    name: 'max(a, b)',
     cat: 'Scalar',
     cost: '0',
-    desc: 'The larger of two numbers.',
+    desc: 'The larger of two numbers, as select(a < b, b, a).',
+    details: 'Sugar over Compare and Select · scalar.',
     inputs: [num('a', 'a', 'First.'), num('b', 'b', 'Second.')],
     outputs: [num('v', 'v', 'max(a,b).')],
-    compute: (_c, i) => ({ v: Math.max(i.a, i.b) }),
+    composite: {
+      nodes: [tn('lt', 'num_cmp', -180, 0), tn('sel', 'num_select', 40, 0)],
+      edges: [te('lt', 'v', 'sel', 'c')],
+      inputs: [
+        {
+          key: 'a',
+          label: 'a',
+          type: 'num',
+          targets: [
+            { node: 'lt', port: 'a' },
+            { node: 'sel', port: 'b' },
+          ],
+        },
+        {
+          key: 'b',
+          label: 'b',
+          type: 'num',
+          targets: [
+            { node: 'lt', port: 'b' },
+            { node: 'sel', port: 'a' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'v', label: 'v', type: 'num', source: { node: 'sel', port: 'v' } }],
+    },
   },
   num_cmp: {
     id: 'num_cmp',
-    name: 'Compare a < b',
+    name: 'a < b',
     cat: 'Scalar',
     cost: '0',
     desc: 'Outputs 1 when a < b, else 0.',
@@ -343,7 +829,7 @@ export const BLOCKS = {
   },
   num_select: {
     id: 'num_select',
-    name: 'Select · scalar',
+    name: 'if(c, a, b)',
     cat: 'Scalar',
     cost: '0',
     desc: 'Choose a or b based on a condition.',
@@ -353,8 +839,8 @@ export const BLOCKS = {
   },
   iter_num: {
     id: 'iter_num',
-    name: 'Iteration',
-    cat: 'Scalar',
+    name: 'k',
+    cat: 'Context',
     cost: '0',
     desc: 'The current iteration number, starting at 0.',
     inputs: [],
@@ -365,7 +851,7 @@ export const BLOCKS = {
   /* ---------------- vector ---------------- */
   vec_const: {
     id: 'vec_const',
-    name: 'Vector',
+    name: '[x, y]',
     cat: 'Vector',
     cost: '0',
     desc: 'A constant 2D vector.',
@@ -376,71 +862,383 @@ export const BLOCKS = {
   },
   vec_add: {
     id: 'vec_add',
-    name: 'Add · vector',
+    name: 'a + b',
     cat: 'Vector',
     cost: '0',
     desc: 'a + b',
+    details: 'Sugar over vᵢ, a + b and [a, b].',
     inputs: [vec('a', 'a', 'First vector.'), vec('b', 'b', 'Second vector.')],
     outputs: [vec('v', 'a+b', 'Sum.')],
-    compute: (_c, i) => ({ v: add(i.a || [0, 0], i.b || [0, 0]) }),
+    composite: vecBinaryComposite('num_add'),
+  },
+  vec_axpy: {
+    id: 'vec_axpy',
+    name: 'y + s·x',
+    cat: 'Vector',
+    cost: '0',
+    desc: 'y + s·x. The elementary fused linear update.',
+    details:
+      'Sugar over s·v and a + b. Covers addition, subtraction, scaling, updates, momentum and matrix accumulation.',
+    inputs: [
+      vec('y', 'y', 'Accumulator vector.'),
+      num('s', 's', 'Scalar multiplier.'),
+      vec('x', 'x', 'Increment vector.'),
+    ],
+    outputs: [vec('v', 'y + s·x', 'Scaled sum.')],
+    composite: {
+      nodes: [tn('scaled', 'vec_scale', 0, 0), tn('sum', 'vec_add', 220, 0)],
+      edges: [te('scaled', 'v', 'sum', 'b')],
+      inputs: [
+        { key: 'y', label: 'y', type: 'vec', targets: [{ node: 'sum', port: 'a' }] },
+        { key: 's', label: 's', type: 'num', targets: [{ node: 'scaled', port: 's' }] },
+        { key: 'x', label: 'x', type: 'vec', targets: [{ node: 'scaled', port: 'v' }] },
+      ],
+      outputs: [{ key: 'v', label: 'y + s·x', type: 'vec', source: { node: 'sum', port: 'v' } }],
+    },
   },
   vec_sub: {
     id: 'vec_sub',
-    name: 'Subtract · vector',
+    name: 'a − b',
     cat: 'Vector',
     cost: '0',
-    desc: 'a − b',
+    desc: 'a − b, as a + (−1)·b.',
+    details: 'Sugar over y + s·x with a = 1, s = −1.',
     inputs: [vec('a', 'a', 'First vector.'), vec('b', 'b', 'Second vector.')],
     outputs: [vec('v', 'a−b', 'Difference.')],
-    compute: (_c, i) => ({ v: sub(i.a || [0, 0], i.b || [0, 0]) }),
+    composite: {
+      nodes: [tn('neg', 'num_const', -200, 0, { v: -1 }), tn('axpy', 'vec_axpy', 20, 0)],
+      edges: [te('neg', 'v', 'axpy', 's')],
+      inputs: [
+        { key: 'a', label: 'a', type: 'vec', targets: [{ node: 'axpy', port: 'y' }] },
+        { key: 'b', label: 'b', type: 'vec', targets: [{ node: 'axpy', port: 'x' }] },
+      ],
+      outputs: [{ key: 'v', label: 'a−b', type: 'vec', source: { node: 'axpy', port: 'v' } }],
+    },
   },
   vec_scale: {
     id: 'vec_scale',
-    name: 'Scale · vector',
+    name: 's·v',
     cat: 'Vector',
     cost: '0',
     desc: 's · v',
+    details: 'Sugar over vᵢ, a · b and [a, b].',
     inputs: [vec('v', 'v', 'Vector.'), num('s', 's', 'Scalar multiplier.')],
     outputs: [vec('v', 's·v', 'Scaled vector.')],
-    compute: (_c, i) => ({ v: scale(i.v || [0, 0], i.s ?? 0) }),
+    composite: {
+      nodes: [
+        tn('a0', 'vec_component', -420, 0, { axis: 0 }),
+        tn('a1', 'vec_component', -420, 100, { axis: 1 }),
+        tn('v0', 'num_mul', -200, 0),
+        tn('v1', 'num_mul', -200, 100),
+        tn('v', 'vec_from', 20, 50),
+      ],
+      edges: [
+        te('a0', 'n', 'v0', 'a'),
+        te('a1', 'n', 'v1', 'a'),
+        te('v0', 'v', 'v', 'x'),
+        te('v1', 'v', 'v', 'y'),
+      ],
+      inputs: [
+        {
+          key: 'v',
+          label: 'v',
+          type: 'vec',
+          targets: [
+            { node: 'a0', port: 'v' },
+            { node: 'a1', port: 'v' },
+          ],
+        },
+        {
+          key: 's',
+          label: 's',
+          type: 'num',
+          targets: [
+            { node: 'v0', port: 'b' },
+            { node: 'v1', port: 'b' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'v', label: 's·v', type: 'vec', source: { node: 'v', port: 'v' } }],
+    },
+  },
+  vec_mul: {
+    id: 'vec_mul',
+    name: 'a ⊙ b',
+    cat: 'Vector',
+    cost: '0',
+    desc: 'a ⊙ b, componentwise product.',
+    details: 'Sugar over vᵢ, a · b and [a, b]. Used by adaptive optimizers for squared gradients.',
+    inputs: [vec('a', 'a', 'First vector.'), vec('b', 'b', 'Second vector.')],
+    outputs: [vec('v', 'a ⊙ b', 'Componentwise product.')],
+    composite: vecBinaryComposite('num_mul'),
+  },
+  vec_div: {
+    id: 'vec_div',
+    name: 'a ⊘ b',
+    cat: 'Vector',
+    cost: '0',
+    desc: 'a ⊘ b, componentwise quotient.',
+    details: 'Sugar over vᵢ, a / b and [a, b].',
+    inputs: [vec('a', 'a', 'Numerator vector.'), vec('b', 'b', 'Denominator vector.')],
+    outputs: [vec('v', 'a ⊘ b', 'Componentwise quotient.')],
+    composite: vecBinaryComposite('num_div'),
+  },
+  vec_sqrt: {
+    id: 'vec_sqrt',
+    name: '√v',
+    cat: 'Vector',
+    cost: '0',
+    desc: '√v, componentwise.',
+    details: 'Sugar over vᵢ, √a and [a, b].',
+    inputs: [vec('a', 'a', 'Vector.')],
+    outputs: [vec('v', '√v', 'Componentwise square root.')],
+    composite: vecUnaryComposite('num_sqrt'),
+  },
+  vec_abs: {
+    id: 'vec_abs',
+    name: '|v|',
+    cat: 'Vector',
+    cost: '0',
+    desc: '|v|, componentwise.',
+    details: 'Sugar over vᵢ, |a| and [a, b].',
+    inputs: [vec('a', 'a', 'Vector.')],
+    outputs: [vec('v', '|v|', 'Componentwise absolute value.')],
+    composite: vecUnaryComposite('num_abs'),
+  },
+  vec_sum: {
+    id: 'vec_sum',
+    name: 'Σv',
+    cat: 'Vector',
+    cost: '0',
+    desc: 'Σv, the sum of components.',
+    details: 'Sugar over two components and a + b.',
+    inputs: [vec('a', 'a', 'Vector.')],
+    outputs: [num('v', 'Σv', 'Component sum.')],
+    composite: {
+      nodes: [
+        tn('a0', 'vec_component', -260, 0, { axis: 0 }),
+        tn('a1', 'vec_component', -260, 100, { axis: 1 }),
+        tn('sum', 'num_add', -40, 50),
+      ],
+      edges: [te('a0', 'n', 'sum', 'a'), te('a1', 'n', 'sum', 'b')],
+      inputs: [
+        {
+          key: 'a',
+          label: 'a',
+          type: 'vec',
+          targets: [
+            { node: 'a0', port: 'v' },
+            { node: 'a1', port: 'v' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'v', label: 'Σv', type: 'num', source: { node: 'sum', port: 'v' } }],
+    },
+  },
+  vec_fill: {
+    id: 'vec_fill',
+    name: '[s, s]',
+    cat: 'Vector',
+    cost: '0',
+    desc: '[s, s], broadcast a scalar to a vector.',
+    details: 'Sugar over [a, b].',
+    inputs: [num('s', 's', 'Scalar value.')],
+    outputs: [vec('v', '[s, s]', 'Constant vector.')],
+    composite: {
+      nodes: [tn('v', 'vec_from', 0, 0)],
+      edges: [],
+      inputs: [
+        {
+          key: 's',
+          label: 's',
+          type: 'num',
+          targets: [
+            { node: 'v', port: 'x' },
+            { node: 'v', port: 'y' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'v', label: '[s, s]', type: 'vec', source: { node: 'v', port: 'v' } }],
+    },
+  },
+  vec_clip: {
+    id: 'vec_clip',
+    name: 'clip(v, lo, hi)',
+    cat: 'Vector',
+    cost: '0',
+    desc: 'Componentwise clamp into [lo, hi].',
+    details: 'Sugar over max(a,b), min(a,b), vᵢ and [a, b].',
+    inputs: [
+      vec('a', 'a', 'Vector.'),
+      num('lo', 'lo', 'Lower bound.'),
+      num('hi', 'hi', 'Upper bound.'),
+    ],
+    outputs: [vec('v', 'clip(a)', 'Clamped vector.')],
+    composite: {
+      nodes: [
+        tn('a0', 'vec_component', -520, 0, { axis: 0 }),
+        tn('a1', 'vec_component', -520, 100, { axis: 1 }),
+        tn('max0', 'num_max', -300, 0),
+        tn('max1', 'num_max', -300, 100),
+        tn('min0', 'num_min', -80, 0),
+        tn('min1', 'num_min', -80, 100),
+        tn('v', 'vec_from', 140, 50),
+      ],
+      edges: [
+        te('a0', 'n', 'max0', 'a'),
+        te('a1', 'n', 'max1', 'a'),
+        te('max0', 'v', 'min0', 'a'),
+        te('max1', 'v', 'min1', 'a'),
+        te('min0', 'v', 'v', 'x'),
+        te('min1', 'v', 'v', 'y'),
+      ],
+      inputs: [
+        {
+          key: 'a',
+          label: 'a',
+          type: 'vec',
+          targets: [
+            { node: 'a0', port: 'v' },
+            { node: 'a1', port: 'v' },
+          ],
+        },
+        {
+          key: 'lo',
+          label: 'lo',
+          type: 'num',
+          targets: [
+            { node: 'max0', port: 'b' },
+            { node: 'max1', port: 'b' },
+          ],
+        },
+        {
+          key: 'hi',
+          label: 'hi',
+          type: 'num',
+          targets: [
+            { node: 'min0', port: 'b' },
+            { node: 'min1', port: 'b' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'v', label: 'clip(a)', type: 'vec', source: { node: 'v', port: 'v' } }],
+    },
   },
   vec_dot: {
     id: 'vec_dot',
-    name: 'Dot product',
+    name: 'a·b',
     cat: 'Vector',
     cost: '0',
     desc: 'a · b',
+    details: 'Sugar over vᵢ, a · b and a + b.',
     inputs: [vec('a', 'a', 'First vector.'), vec('b', 'b', 'Second vector.')],
     outputs: [num('v', 'a·b', 'Scalar product.')],
-    compute: (_c, i) => ({ v: dot(i.a || [0, 0], i.b || [0, 0]) }),
+    composite: {
+      nodes: [
+        tn('a0', 'vec_component', -520, 0, { axis: 0 }),
+        tn('a1', 'vec_component', -520, 100, { axis: 1 }),
+        tn('b0', 'vec_component', -520, 200, { axis: 0 }),
+        tn('b1', 'vec_component', -520, 300, { axis: 1 }),
+        tn('p0', 'num_mul', -300, 0),
+        tn('p1', 'num_mul', -300, 100),
+        tn('sum', 'num_add', -80, 50),
+      ],
+      edges: [
+        te('a0', 'n', 'p0', 'a'),
+        te('b0', 'n', 'p0', 'b'),
+        te('a1', 'n', 'p1', 'a'),
+        te('b1', 'n', 'p1', 'b'),
+        te('p0', 'v', 'sum', 'a'),
+        te('p1', 'v', 'sum', 'b'),
+      ],
+      inputs: [
+        {
+          key: 'a',
+          label: 'a',
+          type: 'vec',
+          targets: [
+            { node: 'a0', port: 'v' },
+            { node: 'a1', port: 'v' },
+          ],
+        },
+        {
+          key: 'b',
+          label: 'b',
+          type: 'vec',
+          targets: [
+            { node: 'b0', port: 'v' },
+            { node: 'b1', port: 'v' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'v', label: 'a·b', type: 'num', source: { node: 'sum', port: 'v' } }],
+    },
   },
   vec_norm: {
     id: 'vec_norm',
-    name: 'Norm',
+    name: '‖v‖',
     cat: 'Vector',
     cost: '0',
     desc: 'Euclidean length of a vector.',
+    details: 'Sugar over a·b and √a.',
     inputs: [vec('v', 'v', 'Vector.')],
     outputs: [num('v', '‖v‖', 'Length.')],
-    compute: (_c, i) => ({ v: norm(i.v || [0, 0]) }),
+    composite: {
+      nodes: [tn('d', 'vec_dot', -220, 0), tn('s', 'num_sqrt', 0, 0)],
+      edges: [te('d', 'v', 's', 'a')],
+      inputs: [
+        {
+          key: 'v',
+          label: 'v',
+          type: 'vec',
+          targets: [
+            { node: 'd', port: 'a' },
+            { node: 'd', port: 'b' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'v', label: '‖v‖', type: 'num', source: { node: 's', port: 'v' } }],
+    },
   },
   vec_normalize: {
     id: 'vec_normalize',
-    name: 'Normalize',
+    name: 'v/‖v‖',
     cat: 'Vector',
     cost: '0',
     desc: 'v / ‖v‖',
+    details:
+      'A definition over Norm, a / b and s·v. The guarded divide makes a zero vector normalize to zero.',
     inputs: [vec('v', 'v', 'Vector.')],
     outputs: [vec('v', 'v/‖v‖', 'Unit vector; zero if the input is zero.')],
-    compute: (_c, i) => {
-      const v = i.v || [0, 0];
-      const n = norm(v);
-      return { v: n < 1e-12 ? [0, 0] : [v[0] / n, v[1] / n] };
+    composite: {
+      nodes: [
+        tn('n', 'vec_norm', -220, 0),
+        tn('one', 'num_const', -220, 120, { v: 1 }),
+        tn('inv', 'num_div', 0, 60),
+        tn('out', 'vec_scale', 220, 0),
+      ],
+      edges: [
+        te('n', 'v', 'inv', 'b'),
+        te('one', 'v', 'inv', 'a'),
+        te('inv', 'v', 'out', 's'),
+      ],
+      inputs: [
+        {
+          key: 'v',
+          label: 'v',
+          type: 'vec',
+          targets: [
+            { node: 'n', port: 'v' },
+            { node: 'out', port: 'v' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'v', label: 'v/‖v‖', type: 'vec', source: { node: 'out', port: 'v' } }],
     },
   },
   vec_select: {
     id: 'vec_select',
-    name: 'Select · vector',
+    name: 'if(c, a, b)',
     cat: 'Vector',
     cost: '0',
     desc: 'Choose a or b based on a condition.',
@@ -448,11 +1246,79 @@ export const BLOCKS = {
     outputs: [vec('v', 'v', 'Selected vector.')],
     compute: (_c, i) => ({ v: i.c > 0 ? i.a : i.b }),
   },
+  vec_from: {
+    id: 'vec_from',
+    name: '[a, b]',
+    cat: 'Vector',
+    cost: '0',
+    desc: 'Build a 2D vector from two scalars.',
+    details: 'The inverse of taking components apart. Finite-difference stencils use it to turn per-axis slopes into a gradient.',
+    inputs: [num('x', 'x', 'First component.'), num('y', 'y', 'Second component.')],
+    outputs: [vec('v', '[x, y]', 'Assembled vector.')],
+    compute: (_c, i) => ({ v: [i.x ?? 0, i.y ?? 0] }),
+  },
+  vec_component: {
+    id: 'vec_component',
+    name: 'vᵢ',
+    cat: 'Vector',
+    cost: '0',
+    desc: 'Extract one component of a vector.',
+    details: 'Axis 0 is x (e₁); axis 1 is y (e₂).',
+    params: [{
+      key: 'axis',
+      label: 'axis',
+      type: 'select',
+      default: 0,
+      desc: 'Component to extract.',
+      options: [{ value: 0, label: 'x (e₁)' }, { value: 1, label: 'y (e₂)' }],
+    }],
+    inputs: [vec('v', 'v', 'Vector.')],
+    outputs: [num('n', 'component', 'Selected component.')],
+    compute: (_c, i, p) => ({ n: i.v?.[p?.axis === 1 ? 1 : 0] ?? 0 }),
+  },
+  vec_basis: {
+    id: 'vec_basis',
+    name: 'h·eᵢ',
+    cat: 'Vector',
+    cost: '0',
+    desc: 'h · e_axis: a scaled coordinate axis.',
+    details:
+      'Axis 0 gives [h, 0] (h·e₁); axis 1 gives [0, h] (h·e₂). This is the shorthand finite-difference stencils use to build x + h·eᵢ.',
+    params: [{
+      key: 'axis',
+      label: 'axis',
+      type: 'select',
+      default: 0,
+      desc: 'Coordinate axis.',
+      options: [{ value: 0, label: 'e₁ (x)' }, { value: 1, label: 'e₂ (y)' }],
+    }],
+    inputs: [num('h', 'h', 'Magnitude.')],
+    outputs: [vec('v', 'h·e', 'Scaled basis vector.')],
+    composite: {
+      nodes: [
+        tn('axis', 'num_const', -260, 0, { v: 0 }, { v: 'axis' }),
+        tn('zero', 'num_const', -260, 120, { v: 0 }),
+        tn('x', 'num_select', -40, 0),
+        tn('y', 'num_select', -40, 120),
+        tn('v', 'vec_from', 180, 60),
+      ],
+      edges: [
+        te('axis', 'v', 'x', 'c'),
+        te('zero', 'v', 'x', 'a'),
+        te('axis', 'v', 'y', 'c'),
+        te('zero', 'v', 'y', 'b'),
+        te('x', 'v', 'v', 'x'),
+        te('y', 'v', 'v', 'y'),
+      ],
+      inputs: [{ key: 'h', label: 'h', type: 'num', targets: [{ node: 'x', port: 'b' }, { node: 'y', port: 'a' }] }],
+      outputs: [{ key: 'v', label: 'h·e', type: 'vec', source: { node: 'v', port: 'v' } }],
+    },
+  },
 
   /* ---------------- matrix ---------------- */
   mat_eye: {
     id: 'mat_eye',
-    name: 'Identity',
+    name: 'I',
     cat: 'Matrix',
     cost: '0',
     desc: 'The 2×2 identity matrix.',
@@ -462,7 +1328,7 @@ export const BLOCKS = {
   },
   mat_inv: {
     id: 'mat_inv',
-    name: 'Inverse · 2×2',
+    name: 'A⁻¹',
     cat: 'Matrix',
     cost: '0',
     desc: 'Inverse of a 2×2 matrix, regularised if singular.',
@@ -473,7 +1339,7 @@ export const BLOCKS = {
   },
   mat_vec: {
     id: 'mat_vec',
-    name: 'Matrix × vector',
+    name: 'M·v',
     cat: 'Matrix',
     cost: '0',
     desc: 'M · v',
@@ -483,7 +1349,7 @@ export const BLOCKS = {
   },
   mat_mul: {
     id: 'mat_mul',
-    name: 'Matrix multiply',
+    name: 'A·B',
     cat: 'Matrix',
     cost: '0',
     desc: 'A · B',
@@ -493,7 +1359,7 @@ export const BLOCKS = {
   },
   mat_outer: {
     id: 'mat_outer',
-    name: 'Outer product',
+    name: 'u·vᵀ',
     cat: 'Matrix',
     cost: '0',
     desc: 'a · bᵀ',
@@ -501,9 +1367,62 @@ export const BLOCKS = {
     outputs: [mat('M', 'abᵀ', 'Rank-1 matrix.')],
     compute: (_c, i) => ({ M: outer(i.a || [0, 0], i.b || [0, 0]) }),
   },
+  quad_form: {
+    id: 'quad_form',
+    name: 'xᵀAx',
+    cat: 'Matrix',
+    cost: '0',
+    desc: 'xᵀ A x.',
+    details: 'Sugar over Matrix × vector and Dot product. Used by Newton decrease and trust-region models.',
+    inputs: [vec('x', 'x', 'Vector.'), mat('A', 'A', 'Matrix.')],
+    outputs: [num('v', 'xᵀAx', 'Quadratic form.')],
+    composite: {
+      nodes: [tn('mv', 'mat_vec', -200, 0), tn('dot', 'vec_dot', 40, 0)],
+      edges: [te('mv', 'y', 'dot', 'b')],
+      inputs: [
+        {
+          key: 'x',
+          label: 'x',
+          type: 'vec',
+          targets: [
+            { node: 'mv', port: 'v' },
+            { node: 'dot', port: 'a' },
+          ],
+        },
+        { key: 'A', label: 'A', type: 'mat', targets: [{ node: 'mv', port: 'M' }] },
+      ],
+      outputs: [{ key: 'v', label: 'xᵀAx', type: 'num', source: { node: 'dot', port: 'v' } }],
+    },
+  },
+  rank1_update: {
+    id: 'rank1_update',
+    name: 'A + s·xyᵀ',
+    cat: 'Matrix',
+    cost: '0',
+    desc: 'A + s·xyᵀ.',
+    details: 'Sugar over u·vᵀ and B + s·A. A standard quasi-Newton building block.',
+    inputs: [
+      mat('A', 'A', 'Base matrix.'),
+      num('s', 's', 'Scalar multiplier.'),
+      vec('x', 'x', 'Column vector.'),
+      vec('y', 'y', 'Row vector.'),
+    ],
+    outputs: [mat('M', 'A + s·xyᵀ', 'Updated matrix.')],
+    composite: {
+      nodes: [tn('outer', 'mat_outer', -200, 0), tn('upd', 'mat_axpy', 40, 0)],
+      edges: [te('outer', 'M', 'upd', 'A')],
+      inputs: [
+        { key: 'A', label: 'A', type: 'mat', targets: [{ node: 'upd', port: 'B' }] },
+        { key: 's', label: 's', type: 'num', targets: [{ node: 'upd', port: 's' }] },
+        { key: 'x', label: 'x', type: 'vec', targets: [{ node: 'outer', port: 'a' }] },
+        { key: 'y', label: 'y', type: 'vec', targets: [{ node: 'outer', port: 'b' }] },
+      ],
+      outputs: [{ key: 'M', label: 'A + s·xyᵀ', type: 'mat', source: { node: 'upd', port: 'M' } }],
+    },
+  },
   mat_add: {
     id: 'mat_add',
-    name: 'Add · matrix',
+    name: 'A + B',
     cat: 'Matrix',
     cost: '0',
     desc: 'A + B',
@@ -513,7 +1432,7 @@ export const BLOCKS = {
   },
   mat_scale: {
     id: 'mat_scale',
-    name: 'Scale · matrix',
+    name: 's·A',
     cat: 'Matrix',
     cost: '0',
     desc: 's · M',
@@ -521,9 +1440,52 @@ export const BLOCKS = {
     outputs: [mat('M', 's·M', 'Scaled matrix.')],
     compute: (_c, i) => ({ M: matScale(i.M || identity(), i.s ?? 0) }),
   },
+  mat_axpy: {
+    id: 'mat_axpy',
+    name: 'B + s·A',
+    cat: 'Matrix',
+    cost: '0',
+    desc: 'B + s·A. The matrix analogue of the vector AXPY.',
+    details: 'Sugar over s·A and A + B.',
+    inputs: [
+      mat('B', 'B', 'Accumulator matrix.'),
+      num('s', 's', 'Scalar multiplier.'),
+      mat('A', 'A', 'Increment matrix.'),
+    ],
+    outputs: [mat('M', 'B + s·A', 'Scaled sum.')],
+    composite: {
+      nodes: [tn('scaled', 'mat_scale', 0, 0), tn('sum', 'mat_add', 220, 0)],
+      edges: [te('scaled', 'M', 'sum', 'B')],
+      inputs: [
+        { key: 'B', label: 'B', type: 'mat', targets: [{ node: 'sum', port: 'A' }] },
+        { key: 's', label: 's', type: 'num', targets: [{ node: 'scaled', port: 's' }] },
+        { key: 'A', label: 'A', type: 'mat', targets: [{ node: 'scaled', port: 'M' }] },
+      ],
+      outputs: [{ key: 'M', label: 'B + s·A', type: 'mat', source: { node: 'sum', port: 'M' } }],
+    },
+  },
+  mat_sub: {
+    id: 'mat_sub',
+    name: 'A − B',
+    cat: 'Matrix',
+    cost: '0',
+    desc: 'A − B, as A + (−1)·B.',
+    details: 'Sugar over B + s·A.',
+    inputs: [mat('A', 'A', 'First matrix.'), mat('B', 'B', 'Second matrix.')],
+    outputs: [mat('M', 'A−B', 'Difference.')],
+    composite: {
+      nodes: [tn('neg', 'num_const', -200, 0, { v: -1 }), tn('axpy', 'mat_axpy', 20, 0)],
+      edges: [te('neg', 'v', 'axpy', 's')],
+      inputs: [
+        { key: 'A', label: 'A', type: 'mat', targets: [{ node: 'axpy', port: 'B' }] },
+        { key: 'B', label: 'B', type: 'mat', targets: [{ node: 'axpy', port: 'A' }] },
+      ],
+      outputs: [{ key: 'M', label: 'A−B', type: 'mat', source: { node: 'axpy', port: 'M' } }],
+    },
+  },
   mat_transpose: {
     id: 'mat_transpose',
-    name: 'Transpose',
+    name: 'Aᵀ',
     cat: 'Matrix',
     cost: '0',
     desc: 'Mᵀ',
@@ -533,7 +1495,7 @@ export const BLOCKS = {
   },
   mat_select: {
     id: 'mat_select',
-    name: 'Select · matrix',
+    name: 'if(c, A, B)',
     cat: 'Matrix',
     cost: '0',
     desc: 'Choose A or B based on a condition.',
@@ -542,11 +1504,27 @@ export const BLOCKS = {
     outputs: [mat('M', 'M', 'Selected matrix.')],
     compute: (_c, i) => ({ M: i.c > 0 ? i.a : i.b }),
   },
+  mat_from: {
+    id: 'mat_from',
+    name: '[[a,b],[c,d]]',
+    cat: 'Matrix',
+    cost: '0',
+    desc: 'Build a 2×2 matrix from four scalars, row-major.',
+    details: 'Finite-difference Hessians are assembled this way. Feed the same off-diagonal scalar to b and c for a symmetric matrix.',
+    inputs: [
+      num('a', 'a', 'Row 1, column 1.'),
+      num('b', 'b', 'Row 1, column 2.'),
+      num('c', 'c', 'Row 2, column 1.'),
+      num('d', 'd', 'Row 2, column 2.'),
+    ],
+    outputs: [mat('M', 'M', 'Assembled matrix.')],
+    compute: (_c, i) => ({ M: [[i.a ?? 0, i.b ?? 0], [i.c ?? 0, i.d ?? 0]] }),
+  },
 
   /* ---------------- step ---------------- */
   step_const: {
     id: 'step_const',
-    name: 'Step size',
+    name: 'α',
     cat: 'Step',
     cost: '0',
     desc: 'A constant learning rate.',
@@ -557,30 +1535,200 @@ export const BLOCKS = {
   },
   step_decay: {
     id: 'step_decay',
-    name: 'Decaying step',
+    name: 'α₀γᵏ',
     cat: 'Step',
     cost: '0',
-    desc: 'α₀ · γ^k.',
+    desc: 'α₀ · γ^k, as a state recurrence: α ← γ·α.',
+    details:
+      'A state update, not a function of the iteration counter: the channel starts at α₀ and is multiplied by γ each iteration. Decompose it to see the channel graph.',
     params: [
       pNum('alpha0', 'α₀', 0.5, 'Initial step size.', { step: 0.05, min: 0 }),
       pNum('gamma', 'γ', 0.98, 'Decay factor per iteration.', { step: 0.01, min: 0, max: 1.5 }),
     ],
     inputs: [],
     outputs: [num('alpha', 'αₖ', 'Step at the current iteration.')],
-    compute: (ctx, _i, p) => {
-      const a0 = Math.max(0, numParam(p, 'alpha0', 0.5));
-      const g = numParam(p, 'gamma', 0.98);
-      return { alpha: a0 * Math.pow(g, ctx.iter) };
+    composite: {
+      channels: [{ id: 'a', type: 'num', init: 0.5, initBind: 'alpha0' }],
+      nodes: [
+        tn('src', 'state_src_num', -240, 0, { channel: 'a' }),
+        tn('gamma', 'num_const', -240, 120, { v: 0.98 }, { v: 'gamma' }),
+        tn('mul', 'num_mul', -20, 0),
+        tn('sink', 'state_sink_num', 200, 0, { channel: 'a' }),
+      ],
+      edges: [
+        te('src', 'value', 'mul', 'a'),
+        te('gamma', 'v', 'mul', 'b'),
+        te('mul', 'v', 'sink', 'next'),
+      ],
+      inputs: [],
+      outputs: [{ key: 'alpha', label: 'αₖ', type: 'num', source: { node: 'src', port: 'value' } }],
+    },
+  },
+  trust_step: {
+    id: 'trust_step',
+    name: 'Trust-region step',
+    cat: 'Step',
+    cost: '1',
+    desc: 'Clamp a damped Newton step to a radius and accept it by the model ratio. A composite with a radius channel.',
+    details:
+      'Forms H + λI with two rank-1 updates, inverts it, takes p = −(H+λI)⁻¹g and clamps ‖p‖ to the current radius Δ. It evaluates one trial, computes the model decrease g·p + ½pᵀ(H+λI)p with xᵀAx, and updates Δ: ×2 when ρ > ¾, ×½ when ρ < ¼. Returns the accepted point and the next radius.',
+    params: [
+      pNum('delta0', 'Δ₀', 1, 'Initial trust radius.', { step: 0.1, min: 1e-6 }),
+      pNum('damp', 'λ', 1e-6, 'Damping added to the Hessian diagonal.', { step: 1e-6, min: 0 }),
+      pNum('eta', 'η', 0.1, 'Accept the step when ρ > η or f decreases.', { step: 0.01, min: 0 }),
+      pNum('cap', 'Δ max', 8, 'Largest radius.', { step: 0.5, min: 1e-6 }),
+    ],
+    inputs: [
+      vec('x', 'x', 'Current point.'),
+      vec('g', 'g', 'Gradient at x.'),
+      mat('H', 'H', 'Hessian (or curvature estimate) at x.'),
+      num('fcur', 'f(x)', 'Objective at x.'),
+    ],
+    outputs: [
+      vec('xnew', 'x′', 'Accepted next point.'),
+      num('fnew', 'f(x′)', 'Objective at the accepted point.'),
+      num('delta', 'Δ', 'Radius for the next iteration.'),
+      num('accepted', 'ok', '1 when the trial was accepted.'),
+    ],
+    composite: {
+      channels: [{ id: 'trd', type: 'num', init: 1, initBind: 'delta0' }],
+      nodes: [
+        tn('dSrc', 'state_src_num', -1120, 0, { channel: 'trd' }),
+        tn('dampN', 'num_const', -1120, 120, { v: 1e-6 }, { v: 'damp' }),
+        tn('e1', 'vec_const', -1120, 240, { x: 1, y: 0 }),
+        tn('e2', 'vec_const', -1120, 340, { x: 0, y: 1 }),
+        tn('r1', 'rank1_update', -900, 100),
+        tn('r2', 'rank1_update', -680, 100),
+        tn('inv', 'mat_inv', -460, 160),
+        tn('mv', 'mat_vec', -240, 160),
+        tn('negOne', 'num_const', -460, 320, { v: -1 }),
+        tn('pRaw', 'vec_scale', -20, 160),
+        tn('pn', 'vec_norm', -20, 320),
+        tn('dOverPn', 'num_div', 200, 320, {}),
+        tn('oneN', 'num_const', 200, 440, { v: 1 }),
+        tn('factor', 'num_min', 420, 380),
+        tn('p', 'vec_scale', 640, 160),
+        tn('xt', 'vec_add', 860, 60),
+        tn('ft', 'f', 860, 220),
+        tn('quad', 'quad_form', 640, 380),
+        tn('gp', 'vec_dot', 640, 500),
+        tn('half', 'num_const', 640, 620, { v: 0.5 }),
+        tn('halfq', 'num_mul', 860, 560),
+        tn('predDec', 'num_add', 1080, 460),
+        tn('negPred', 'num_neg', 1300, 460),
+        tn('actDec', 'num_sub', 1080, 300),
+        tn('rho', 'num_div', 1520, 380),
+        tn('etaN', 'num_const', 1300, 160, { v: 0.1 }, { v: 'eta' }),
+        tn('etaCmp', 'num_cmp', 1740, 220),
+        tn('fCmp', 'num_cmp', 1520, 120),
+        tn('accept', 'num_max', 1960, 160),
+        tn('xnew', 'vec_select', 2180, 60),
+        tn('fnew', 'num_select', 2180, 220),
+        tn('hi', 'num_const', 1740, 340, { v: 0.75 }),
+        tn('upCmp', 'num_cmp', 1960, 280),
+        tn('twoN', 'num_const', 1740, 460, { v: 2 }),
+        tn('dUp', 'num_mul', 1960, 400),
+        tn('capN', 'num_const', 1960, 520, { v: 8 }, { v: 'cap' }),
+        tn('dUpCap', 'num_min', 2180, 400),
+        tn('lo', 'num_const', 1740, 580, { v: 0.25 }),
+        tn('downCmp', 'num_cmp', 1960, 640),
+        tn('halfN', 'num_const', 2180, 520, { v: 0.5 }),
+        tn('dDown', 'num_mul', 2400, 460),
+        tn('dMid', 'num_select', 2400, 340),
+        tn('dNew', 'num_select', 2620, 400),
+        tn('dSink', 'state_sink_num', 2840, 400, { channel: 'trd' }),
+      ],
+      edges: [
+        te('dampN', 'v', 'r1', 's'),
+        te('e1', 'v', 'r1', 'x'),
+        te('e1', 'v', 'r1', 'y'),
+        te('r1', 'M', 'r2', 'A'),
+        te('dampN', 'v', 'r2', 's'),
+        te('e2', 'v', 'r2', 'x'),
+        te('e2', 'v', 'r2', 'y'),
+        te('r2', 'M', 'inv', 'M'),
+        te('inv', 'Minv', 'mv', 'M'),
+        te('mv', 'y', 'pRaw', 'v'),
+        te('negOne', 'v', 'pRaw', 's'),
+        te('pRaw', 'v', 'pn', 'v'),
+        te('dSrc', 'value', 'dOverPn', 'a'),
+        te('pn', 'v', 'dOverPn', 'b'),
+        te('oneN', 'v', 'factor', 'a'),
+        te('dOverPn', 'v', 'factor', 'b'),
+        te('pRaw', 'v', 'p', 'v'),
+        te('factor', 'v', 'p', 's'),
+        te('p', 'v', 'xt', 'b'),
+        te('xt', 'v', 'ft', 'x'),
+        te('p', 'v', 'quad', 'x'),
+        te('r2', 'M', 'quad', 'A'),
+        te('p', 'v', 'gp', 'b'),
+        te('half', 'v', 'halfq', 'a'),
+        te('quad', 'v', 'halfq', 'b'),
+        te('gp', 'v', 'predDec', 'a'),
+        te('halfq', 'v', 'predDec', 'b'),
+        te('predDec', 'v', 'negPred', 'a'),
+        te('ft', 'f', 'actDec', 'b'),
+        te('actDec', 'v', 'rho', 'a'),
+        te('negPred', 'v', 'rho', 'b'),
+        te('etaN', 'v', 'etaCmp', 'a'),
+        te('rho', 'v', 'etaCmp', 'b'),
+        te('ft', 'f', 'fCmp', 'a'),
+        te('etaCmp', 'v', 'accept', 'a'),
+        te('fCmp', 'v', 'accept', 'b'),
+        te('accept', 'v', 'xnew', 'c'),
+        te('xt', 'v', 'xnew', 'a'),
+        te('accept', 'v', 'fnew', 'c'),
+        te('ft', 'f', 'fnew', 'a'),
+        te('hi', 'v', 'upCmp', 'a'),
+        te('rho', 'v', 'upCmp', 'b'),
+        te('dSrc', 'value', 'dUp', 'a'),
+        te('twoN', 'v', 'dUp', 'b'),
+        te('capN', 'v', 'dUpCap', 'a'),
+        te('dUp', 'v', 'dUpCap', 'b'),
+        te('rho', 'v', 'downCmp', 'a'),
+        te('lo', 'v', 'downCmp', 'b'),
+        te('dSrc', 'value', 'dDown', 'a'),
+        te('halfN', 'v', 'dDown', 'b'),
+        te('upCmp', 'v', 'dMid', 'c'),
+        te('dUpCap', 'v', 'dMid', 'a'),
+        te('dSrc', 'value', 'dMid', 'b'),
+        te('downCmp', 'v', 'dNew', 'c'),
+        te('dDown', 'v', 'dNew', 'a'),
+        te('dMid', 'v', 'dNew', 'b'),
+        te('dNew', 'v', 'dSink', 'next'),
+      ],
+      inputs: [
+        { key: 'x', label: 'x', type: 'vec', targets: [{ node: 'xt', port: 'a' }, { node: 'xnew', port: 'b' }] },
+        { key: 'g', label: 'g', type: 'vec', targets: [{ node: 'mv', port: 'v' }, { node: 'gp', port: 'a' }] },
+        { key: 'H', label: 'H', type: 'mat', targets: [{ node: 'r1', port: 'A' }] },
+        {
+          key: 'fcur',
+          label: 'f(x)',
+          type: 'num',
+          targets: [
+            { node: 'actDec', port: 'a' },
+            { node: 'fCmp', port: 'b' },
+            { node: 'fnew', port: 'b' },
+          ],
+        },
+      ],
+      outputs: [
+        { key: 'xnew', label: 'x′', type: 'vec', source: { node: 'xnew', port: 'v' } },
+        { key: 'fnew', label: 'f(x′)', type: 'num', source: { node: 'fnew', port: 'v' } },
+        { key: 'delta', label: 'Δ', type: 'num', source: { node: 'dNew', port: 'v' } },
+        { key: 'accepted', label: 'ok', type: 'num', source: { node: 'accept', port: 'v' } },
+      ],
     },
   },
   backtrack: {
     id: 'backtrack',
-    name: 'Backtracking',
+    name: 'Backtracking line search',
     cat: 'Step',
     cost: '1+',
-    desc: 'Shrink α until f(x − αd) decreases. Charges each trial evaluation.',
+    desc: 'Shrink α until f(x − αd) decreases. A loop: one trial evaluation per iteration.',
     details:
-      'Trial points are x − α·d. Starting at α₀, each rejected trial multiplies α by ρ. The margin c requires a small predicted decrease; set c = 0 to accept any decrease. Returns α, the f at the accepted trial, and ok (1 if the condition was met).',
+      'Defined by a loop body, not native code. The setup evaluates f(x) once; each iteration evaluates one trial x − α·d, updates the best step seen, and stops when the Armijo decrease holds. Rejected trials multiply α by ρ. Returns α, the f at the accepted trial, and ok (1 if the condition was met).',
+    probeKind: 'backtrack',
     params: [
       pNum('alpha0', 'α₀', 1, 'First trial step.', { step: 0.1, min: 0 }),
       pNum('rho', 'ρ', 0.5, 'Multiply α by this after each rejected trial.', { step: 0.05, min: 0.05, max: 0.95 }),
@@ -590,65 +1738,165 @@ export const BLOCKS = {
     inputs: [
       vec('x', 'x', 'Current point.'),
       vec('d', 'd', 'Descent direction. The trial point is x − αd.'),
-      num('f0', 'f₀', 'Current f(x). Optional; if omitted the block evaluates it.', { optional: true }),
     ],
     outputs: [
       num('alpha', 'α', 'Accepted step size.'),
       num('f', 'f', 'f at the accepted trial.'),
       num('accepted', 'ok', '1 if the decrease condition was met.'),
     ],
-    compute: (ctx, i, p) => {
-      const alpha0 = Math.max(0, numParam(p, 'alpha0', 1));
-      let a = alpha0;
-      const rho = Math.min(0.95, Math.max(0.05, numParam(p, 'rho', 0.5)));
-      const c = Math.max(0, numParam(p, 'c', 1e-4));
-      const maxIter = Math.max(1, Math.round(numParam(p, 'maxIter', 20)));
-      const x = i.x || [0, 0];
-      const d = i.d || [0, 0];
-      const f0 = i.f0 !== undefined ? i.f0 : ctx.f(x, 'f');
-      if (!Number.isFinite(f0)) return { alpha: 0, f: f0, accepted: 0 };
-      const dn = norm2(d);
-      let best = { a: 0, f: f0 };
-      let accepted = 0;
-      for (let k = 0; k < maxIter; k++) {
-        const fn = ctx.f(sub(x, scale(d, a)), 'backtrack');
-        if (fn < best.f) best = { a, f: fn };
-        if (fn <= f0 - c * a * dn) return { alpha: a, f: fn, accepted: 1 };
-        a *= rho;
-      }
-      return { alpha: best.a, f: best.f, accepted };
+    control: {
+      kind: 'loop',
+      maxIterParam: 'maxIter',
+      setup: {
+        nodes: [tn('f0', 'f', 0, 0)],
+        edges: [],
+        inputs: [{ key: 'x', label: 'x', type: 'vec', targets: [{ node: 'f0', port: 'x' }] }],
+        outputs: [{ key: 'f0', label: 'f₀', type: 'num', source: { node: 'f0', port: 'f' } }],
+      },
+      body: {
+        channels: [
+          { id: 'a', type: 'num', init: 1, initBind: 'alpha0' },
+          { id: 'bestA', type: 'num', init: 0 },
+          { id: 'bestF', type: 'num', init: 1e300 },
+        ],
+        nodes: [
+          tn('aSrc', 'state_src_num', -920, 0, { channel: 'a' }),
+          tn('bestASrc', 'state_src_num', -920, 120, { channel: 'bestA' }),
+          tn('bestFSrc', 'state_src_num', -920, 240, { channel: 'bestF' }),
+          tn('rhoN', 'num_const', -920, 380, { v: 0.5 }, { v: 'rho' }),
+          tn('cN', 'num_const', -920, 490, { v: 1e-4 }, { v: 'c' }),
+          tn('zeroN', 'num_const', -920, 600, { v: 0 }),
+          tn('oneN', 'num_const', -920, 710, { v: 1 }),
+          tn('ad', 'vec_scale', -700, -60),
+          tn('trial', 'vec_sub', -480, -60),
+          tn('ft', 'f', -260, -60),
+          tn('cmpF0', 'num_cmp', -40, 0),
+          tn('cand', 'num_select', 180, 0),
+          tn('candA', 'num_select', 180, 140),
+          tn('cmpBest', 'num_cmp', 400, 120),
+          tn('bestFNew', 'num_min', 400, 240),
+          tn('bestANew', 'num_select', 620, 140),
+          tn('dn', 'vec_dot', -700, 120),
+          tn('adn', 'num_mul', -480, 180),
+          tn('cAdn', 'num_mul', -260, 240),
+          tn('rhs', 'num_sub', -40, 240),
+          tn('rhsLtFt', 'num_cmp', 180, 300),
+          tn('accept', 'num_sub', 400, 360),
+          tn('aNew', 'num_mul', 400, 480),
+          tn('alphaOut', 'num_select', 840, 140),
+          tn('fOut', 'num_select', 840, 300),
+          tn('aSink', 'state_sink_num', 840, 480, { channel: 'a' }),
+          tn('bestASink', 'state_sink_num', 1060, 140, { channel: 'bestA' }),
+          tn('bestFSink', 'state_sink_num', 1060, 240, { channel: 'bestF' }),
+        ],
+        edges: [
+          te('aSrc', 'value', 'ad', 's'),
+          te('ad', 'v', 'trial', 'b'),
+          te('trial', 'v', 'ft', 'x'),
+          te('ft', 'f', 'cmpF0', 'a'),
+          te('cmpF0', 'v', 'cand', 'c'),
+          te('ft', 'f', 'cand', 'a'),
+          te('cmpF0', 'v', 'candA', 'c'),
+          te('aSrc', 'value', 'candA', 'a'),
+          te('zeroN', 'v', 'candA', 'b'),
+          te('cand', 'v', 'cmpBest', 'a'),
+          te('bestFSrc', 'value', 'cmpBest', 'b'),
+          te('bestFSrc', 'value', 'bestFNew', 'a'),
+          te('cand', 'v', 'bestFNew', 'b'),
+          te('cmpBest', 'v', 'bestANew', 'c'),
+          te('candA', 'v', 'bestANew', 'a'),
+          te('bestASrc', 'value', 'bestANew', 'b'),
+          te('aSrc', 'value', 'adn', 'a'),
+          te('dn', 'v', 'adn', 'b'),
+          te('cN', 'v', 'cAdn', 'a'),
+          te('adn', 'v', 'cAdn', 'b'),
+          te('cAdn', 'v', 'rhs', 'b'),
+          te('rhs', 'v', 'rhsLtFt', 'a'),
+          te('ft', 'f', 'rhsLtFt', 'b'),
+          te('oneN', 'v', 'accept', 'a'),
+          te('rhsLtFt', 'v', 'accept', 'b'),
+          te('aSrc', 'value', 'aNew', 'a'),
+          te('rhoN', 'v', 'aNew', 'b'),
+          te('aNew', 'v', 'aSink', 'next'),
+          te('bestANew', 'v', 'bestASink', 'next'),
+          te('bestFNew', 'v', 'bestFSink', 'next'),
+          te('accept', 'v', 'alphaOut', 'c'),
+          te('aSrc', 'value', 'alphaOut', 'a'),
+          te('bestANew', 'v', 'alphaOut', 'b'),
+          te('accept', 'v', 'fOut', 'c'),
+          te('ft', 'f', 'fOut', 'a'),
+          te('bestFNew', 'v', 'fOut', 'b'),
+        ],
+        inputs: [
+          { key: 'x', label: 'x', type: 'vec', targets: [{ node: 'trial', port: 'a' }] },
+          {
+            key: 'd',
+            label: 'd',
+            type: 'vec',
+            targets: [
+              { node: 'ad', port: 'v' },
+              { node: 'dn', port: 'a' },
+              { node: 'dn', port: 'b' },
+            ],
+          },
+          {
+            key: 'f0',
+            label: 'f₀',
+            type: 'num',
+            targets: [
+              { node: 'cmpF0', port: 'b' },
+              { node: 'cand', port: 'b' },
+              { node: 'rhs', port: 'a' },
+            ],
+          },
+        ],
+        outputs: [
+          { key: 'alpha', label: 'α', type: 'num', source: { node: 'alphaOut', port: 'v' } },
+          { key: 'f', label: 'f', type: 'num', source: { node: 'fOut', port: 'v' } },
+          { key: 'accepted', label: 'ok', type: 'num', source: { node: 'accept', port: 'v' } },
+          { key: 'done', label: 'done', type: 'num', source: { node: 'accept', port: 'v' } },
+        ],
+      },
     },
   },
 
-  /* ---------------- stateful shortcuts ---------------- */
+  /* ---------------- composite stateful blocks ---------------- */
   momentum: {
     id: 'momentum',
     name: 'Momentum',
-    cat: 'State',
+    cat: 'Optimizer',
     cost: '0',
-    shortcut: true,
-    desc: 'Heavy-ball accumulator: v ← βv + g. A shortcut for a primitive state-channel graph.',
+    desc: 'Heavy-ball accumulator: v ← βv + g. A composite state-channel graph.',
     details:
-      'Keeps v internally. Decompose it to see the same computation built from a vector channel, Number, Scale and Add. Cost is zero either way.',
+      'Keeps v in a vector channel. Decompose it to see the same computation built from a vector channel, Number, Scale and Add. Cost is zero either way.',
     params: [pNum('beta', 'β', 0.9, 'Momentum decay per iteration.', { step: 0.01, min: 0, max: 0.999 })],
     inputs: [vec('g', 'g', 'Gradient to accumulate.')],
     outputs: [vec('v', 'v', 'Momentum direction to subtract.')],
-    compute: (ctx, i, p, node) => {
-      const key = `mom:${node.id}`;
-      const beta = Math.min(0.999, Math.max(0, numParam(p, 'beta', 0.9)));
-      const prev = ctx.getState(key, [0, 0]);
-      const v = add(scale(prev, beta), i.g || [0, 0]);
-      ctx.setState(key, v);
-      return { v };
+    composite: {
+      channels: [{ id: 'v', type: 'vec', init: [0, 0] }],
+      nodes: [
+        tn('src', 'state_src_vec', -240, 0, { channel: 'v' }),
+        tn('beta', 'num_const', -240, 120, { v: 0.9 }, { v: 'beta' }),
+        tn('scale', 'vec_scale', -20, 0),
+        tn('add', 'vec_add', 200, 0),
+        tn('sink', 'state_sink_vec', 420, 0, { channel: 'v' }),
+      ],
+      edges: [
+        te('src', 'value', 'scale', 'v'),
+        te('beta', 'v', 'scale', 's'),
+        te('scale', 'v', 'add', 'a'),
+        te('add', 'v', 'sink', 'next'),
+      ],
+      inputs: [{ key: 'g', label: 'g', type: 'vec', targets: [{ node: 'add', port: 'b' }] }],
+      outputs: [{ key: 'v', label: 'v', type: 'vec', source: { node: 'add', port: 'v' } }],
     },
   },
   bfgs: {
     id: 'bfgs',
     name: 'BFGS direction',
-    cat: 'State',
+    cat: 'Optimizer',
     cost: '0',
-    shortcut: true,
-    desc: 'Quasi-Newton: maintains an inverse-Hessian estimate and returns H·g. A shortcut for a primitive state-channel graph.',
+    desc: 'Quasi-Newton: maintains an inverse-Hessian estimate and returns H·g. A composite state-channel graph.',
     details:
       'First iteration returns g. Later iterations update H from s = x − x_prev and y = g − g_prev, skipping the update when yᵀs is not positive. No extra evaluations. Use it as the direction in x − α·d.',
     inputs: [
@@ -656,41 +1904,580 @@ export const BLOCKS = {
       vec('g', 'g', 'Gradient at x.'),
     ],
     outputs: [vec('d', 'd', 'H·g, the direction to subtract.')],
-    compute: (ctx, i, _p, node) => {
-      const key = `bfgs:${node.id}`;
-      let st = ctx.getState(key, null);
-      const x = i.x || [0, 0];
-      const g = i.g || [0, 0];
-      if (!st) {
-        ctx.setState(key, { x: [...x], g: [...g], H: identity() });
-        return { d: [...g] };
-      }
-      let H = st.H;
-      const s = sub(x, st.x);
-      const y = sub(g, st.g);
-      const sy = dot(s, y);
-      if (sy > 1e-12 && Number.isFinite(sy)) {
-        const rho = 1 / sy;
-        const A = matAdd(identity(), matScale(outer(s, y), -rho));
-        const next = matAdd(matMul(matMul(A, H), transpose(A)), matScale(outer(s, s), rho));
-        const finite = next.every((r) => r.every((v) => Number.isFinite(v)));
-        const big = Math.max(...next.flat().map((v) => Math.abs(v))) > 1e12;
-        if (finite && !big) H = next;
-      }
-      const d = matVec(H, g);
-      ctx.setState(key, { x: [...x], g: [...g], H });
-      return { d };
+    composite: {
+      channels: [
+        { id: 'bx', type: 'vec', init: [0, 0] },
+        { id: 'bg', type: 'vec', init: [0, 0] },
+        { id: 'bH', type: 'mat', init: [[1, 0], [0, 1]] },
+        { id: 'binit', type: 'num', init: 0 },
+      ],
+      nodes: [
+        tn('srcX', 'state_src_vec', -780, -150, { channel: 'bx' }),
+        tn('srcG', 'state_src_vec', -780, -30, { channel: 'bg' }),
+        tn('srcH', 'state_src_mat', -780, 90, { channel: 'bH' }),
+        tn('srcInit', 'state_src_num', -780, 210, { channel: 'binit' }),
+        tn('sN', 'vec_sub', -540, -150),
+        tn('yN', 'vec_sub', -540, -30),
+        tn('dotN', 'vec_dot', -300, -90),
+        tn('epsN', 'num_const', -300, 30, { v: 1e-12 }),
+        tn('cmpN', 'num_cmp', -300, 150),
+        tn('useN', 'num_mul', -80, 150),
+        tn('oneN', 'num_const', -80, 270, { v: 1 }),
+        tn('rhoN', 'num_div', -300, 270),
+        tn('negOneN', 'num_const', -300, 390, { v: -1 }),
+        tn('negRhoN', 'num_mul', -80, 390),
+        tn('outerSy', 'mat_outer', -80, -230),
+        tn('rhoSy', 'mat_scale', 140, -230),
+        tn('eyeN', 'mat_eye', 140, 10),
+        tn('AN', 'mat_add', 360, -150),
+        tn('AH', 'mat_mul', 580, -150),
+        tn('AT', 'mat_transpose', 580, -30),
+        tn('AHA', 'mat_mul', 800, -150),
+        tn('outerSs', 'mat_outer', 140, 150),
+        tn('rhoSs', 'mat_scale', 360, 150),
+        tn('Hnew', 'mat_add', 800, 20),
+        tn('Hused', 'mat_select', 800, 160),
+        tn('mv', 'mat_vec', 1020, 160),
+        tn('outX', 'state_sink_vec', 1020, -150, { channel: 'bx' }),
+        tn('outG', 'state_sink_vec', 1020, -30, { channel: 'bg' }),
+        tn('outH', 'state_sink_mat', 1020, 280, { channel: 'bH' }),
+        tn('outInit', 'state_sink_num', 800, 300, { channel: 'binit' }),
+      ],
+      edges: [
+        te('srcX', 'value', 'sN', 'b'),
+        te('srcG', 'value', 'yN', 'b'),
+        te('yN', 'v', 'dotN', 'a'),
+        te('sN', 'v', 'dotN', 'b'),
+        te('epsN', 'v', 'cmpN', 'a'),
+        te('dotN', 'v', 'cmpN', 'b'),
+        te('cmpN', 'v', 'useN', 'a'),
+        te('srcInit', 'value', 'useN', 'b'),
+        te('oneN', 'v', 'rhoN', 'a'),
+        te('dotN', 'v', 'rhoN', 'b'),
+        te('rhoN', 'v', 'negRhoN', 'a'),
+        te('negOneN', 'v', 'negRhoN', 'b'),
+        te('sN', 'v', 'outerSy', 'a'),
+        te('yN', 'v', 'outerSy', 'b'),
+        te('outerSy', 'M', 'rhoSy', 'M'),
+        te('negRhoN', 'v', 'rhoSy', 's'),
+        te('eyeN', 'M', 'AN', 'A'),
+        te('rhoSy', 'M', 'AN', 'B'),
+        te('AN', 'M', 'AH', 'A'),
+        te('srcH', 'value', 'AH', 'B'),
+        te('AN', 'M', 'AT', 'M'),
+        te('AH', 'M', 'AHA', 'A'),
+        te('AT', 'M', 'AHA', 'B'),
+        te('sN', 'v', 'outerSs', 'a'),
+        te('sN', 'v', 'outerSs', 'b'),
+        te('outerSs', 'M', 'rhoSs', 'M'),
+        te('rhoN', 'v', 'rhoSs', 's'),
+        te('AHA', 'M', 'Hnew', 'A'),
+        te('rhoSs', 'M', 'Hnew', 'B'),
+        te('useN', 'v', 'Hused', 'c'),
+        te('Hnew', 'M', 'Hused', 'a'),
+        te('srcH', 'value', 'Hused', 'b'),
+        te('Hused', 'M', 'mv', 'M'),
+        te('Hused', 'M', 'outH', 'next'),
+        te('oneN', 'v', 'outInit', 'next'),
+      ],
+      inputs: [
+        {
+          key: 'x',
+          label: 'x',
+          type: 'vec',
+          targets: [
+            { node: 'sN', port: 'a' },
+            { node: 'outX', port: 'next' },
+          ],
+        },
+        {
+          key: 'g',
+          label: 'g',
+          type: 'vec',
+          targets: [
+            { node: 'yN', port: 'a' },
+            { node: 'outG', port: 'next' },
+            { node: 'mv', port: 'v' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'd', label: 'd', type: 'vec', source: { node: 'mv', port: 'y' } }],
+    },
+  },
+  nesterov: {
+    id: 'nesterov',
+    name: 'Nesterov',
+    cat: 'Optimizer',
+    cost: '0',
+    desc: 'Nesterov momentum: v ← βv + g, direction d = g + βv.',
+    details:
+      'A direction block: use it in x − α·d. Keeps one vector channel. The lookahead form uses the current gradient and the updated velocity.',
+    params: [pNum('beta', 'β', 0.9, 'Momentum decay per iteration.', { step: 0.01, min: 0, max: 0.999 })],
+    inputs: [vec('g', 'g', 'Gradient at x.')],
+    outputs: [vec('d', 'd', 'Lookahead direction to subtract.')],
+    composite: {
+      channels: [{ id: 'v', type: 'vec', init: [0, 0] }],
+      nodes: [
+        tn('vSrc', 'state_src_vec', -520, 0, { channel: 'v' }),
+        tn('betaN', 'num_const', -520, 120, { v: 0.9 }, { v: 'beta' }),
+        tn('one', 'num_const', -520, 240, { v: 1 }),
+        tn('betaV', 'vec_scale', -300, 0),
+        tn('vNew', 'vec_axpy', -80, 0),
+        tn('d', 'vec_axpy', 160, 0),
+        tn('vSink', 'state_sink_vec', 400, 0, { channel: 'v' }),
+      ],
+      edges: [
+        te('vSrc', 'value', 'betaV', 'v'),
+        te('betaN', 'v', 'betaV', 's'),
+        te('betaV', 'v', 'vNew', 'y'),
+        te('one', 'v', 'vNew', 's'),
+        te('vNew', 'v', 'd', 'x'),
+        te('betaN', 'v', 'd', 's'),
+        te('vNew', 'v', 'vSink', 'next'),
+      ],
+      inputs: [
+        {
+          key: 'g',
+          label: 'g',
+          type: 'vec',
+          targets: [
+            { node: 'vNew', port: 'x' },
+            { node: 'd', port: 'y' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'd', label: 'd', type: 'vec', source: { node: 'd', port: 'v' } }],
+    },
+  },
+  cg: {
+    id: 'cg',
+    name: 'Conjugate gradient',
+    cat: 'Optimizer',
+    cost: '0',
+    desc: 'Fletcher–Reeves direction: p = g + β p_prev, β = ‖g‖²/‖g_prev‖².',
+    details:
+      'A direction block: use it in x − α·d. Keeps previous gradient and direction channels. The guarded divide makes the first iteration β = 0; if the conjugate direction stops being a descent direction, it restarts at g.',
+    inputs: [vec('g', 'g', 'Gradient at x.')],
+    outputs: [vec('d', 'd', 'Conjugate direction to subtract.')],
+    composite: {
+      channels: [
+        { id: 'cgG', type: 'vec', init: [0, 0] },
+        { id: 'cgP', type: 'vec', init: [0, 0] },
+      ],
+      nodes: [
+        tn('gPrev', 'state_src_vec', -720, 0, { channel: 'cgG' }),
+        tn('pPrev', 'state_src_vec', -720, 120, { channel: 'cgP' }),
+        tn('gg', 'vec_dot', -500, 0),
+        tn('ggPrev', 'vec_dot', -500, 120),
+        tn('beta', 'num_div', -280, 0),
+        tn('p', 'vec_axpy', -60, 0),
+        tn('pg', 'vec_dot', 160, 0),
+        tn('zero', 'num_const', 160, 120, { v: 0 }),
+        tn('positive', 'num_cmp', 380, 60),
+        tn('d', 'vec_select', 600, 60),
+        tn('gSink', 'state_sink_vec', 840, 0, { channel: 'cgG' }),
+        tn('pSink', 'state_sink_vec', 840, 120, { channel: 'cgP' }),
+      ],
+      edges: [
+        te('gPrev', 'value', 'ggPrev', 'a'),
+        te('gPrev', 'value', 'ggPrev', 'b'),
+        te('gg', 'v', 'beta', 'a'),
+        te('ggPrev', 'v', 'beta', 'b'),
+        te('beta', 'v', 'p', 's'),
+        te('pPrev', 'value', 'p', 'x'),
+        te('p', 'v', 'pg', 'a'),
+        te('zero', 'v', 'positive', 'a'),
+        te('pg', 'v', 'positive', 'b'),
+        te('positive', 'v', 'd', 'c'),
+        te('p', 'v', 'd', 'a'),
+        te('d', 'v', 'pSink', 'next'),
+      ],
+      inputs: [
+        {
+          key: 'g',
+          label: 'g',
+          type: 'vec',
+          targets: [
+            { node: 'gg', port: 'a' },
+            { node: 'gg', port: 'b' },
+            { node: 'p', port: 'y' },
+            { node: 'pg', port: 'b' },
+            { node: 'd', port: 'b' },
+            { node: 'gSink', port: 'next' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'd', label: 'd', type: 'vec', source: { node: 'd', port: 'v' } }],
+    },
+  },
+  adagrad: {
+    id: 'adagrad',
+    name: 'AdaGrad',
+    cat: 'Optimizer',
+    cost: '0',
+    desc: 'd = g / (√G + ε), with G accumulating squared gradients.',
+    details:
+      'A direction block: use it in x − α·d. Keeps one vector channel for the accumulated squared gradient. The per-coordinate scaling is the adaptive part.',
+    params: [pNum('eps', 'ε', 1e-8, 'Denominator floor.', { step: 1e-8, min: 0 })],
+    inputs: [vec('g', 'g', 'Gradient at x.')],
+    outputs: [vec('d', 'd', 'Preconditioned direction to subtract.')],
+    composite: {
+      channels: [{ id: 'agG', type: 'vec', init: [0, 0] }],
+      nodes: [
+        tn('g2', 'vec_mul', -700, 0),
+        tn('gSrc', 'state_src_vec', -700, 120, { channel: 'agG' }),
+        tn('GNew', 'vec_add', -480, 120),
+        tn('sqrtG', 'vec_sqrt', -260, 120),
+        tn('epsN', 'num_const', -260, 240, { v: 1e-8 }, { v: 'eps' }),
+        tn('epsV', 'vec_fill', -40, 240),
+        tn('den', 'vec_add', 40, 120),
+        tn('d', 'vec_div', 260, 0),
+        tn('gSink', 'state_sink_vec', 480, 120, { channel: 'agG' }),
+      ],
+      edges: [
+        te('gSrc', 'value', 'GNew', 'a'),
+        te('g2', 'v', 'GNew', 'b'),
+        te('GNew', 'v', 'sqrtG', 'a'),
+        te('epsN', 'v', 'epsV', 's'),
+        te('sqrtG', 'v', 'den', 'a'),
+        te('epsV', 'v', 'den', 'b'),
+        te('den', 'v', 'd', 'b'),
+        te('GNew', 'v', 'gSink', 'next'),
+      ],
+      inputs: [
+        {
+          key: 'g',
+          label: 'g',
+          type: 'vec',
+          targets: [
+            { node: 'g2', port: 'a' },
+            { node: 'g2', port: 'b' },
+            { node: 'd', port: 'a' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'd', label: 'd', type: 'vec', source: { node: 'd', port: 'v' } }],
+    },
+  },
+  rmsprop: {
+    id: 'rmsprop',
+    name: 'RMSProp',
+    cat: 'Optimizer',
+    cost: '0',
+    desc: 'v ← βv + (1−β)g², d = g / (√v + ε).',
+    details: 'A direction block: use it in x − α·d. Keeps one vector channel for the running second moment.',
+    params: [
+      pNum('beta', 'β', 0.9, 'Second-moment decay.', { step: 0.01, min: 0, max: 0.999 }),
+      pNum('eps', 'ε', 1e-8, 'Denominator floor.', { step: 1e-8, min: 0 }),
+    ],
+    inputs: [vec('g', 'g', 'Gradient at x.')],
+    outputs: [vec('d', 'd', 'Preconditioned direction to subtract.')],
+    composite: {
+      channels: [{ id: 'rmsV', type: 'vec', init: [0, 0] }],
+      nodes: [
+        tn('g2', 'vec_mul', -820, 0),
+        tn('vSrc', 'state_src_vec', -820, 120, { channel: 'rmsV' }),
+        tn('betaN', 'num_const', -820, 240, { v: 0.9 }, { v: 'beta' }),
+        tn('one', 'num_const', -820, 360, { v: 1 }),
+        tn('oneMinusBeta', 'num_sub', -600, 300),
+        tn('betaV', 'vec_scale', -600, 120),
+        tn('vNew', 'vec_axpy', -380, 120),
+        tn('sqrtV', 'vec_sqrt', -160, 120),
+        tn('epsN', 'num_const', -160, 240, { v: 1e-8 }, { v: 'eps' }),
+        tn('epsV', 'vec_fill', 60, 240),
+        tn('den', 'vec_add', 140, 120),
+        tn('d', 'vec_div', 360, 0),
+        tn('vSink', 'state_sink_vec', 580, 120, { channel: 'rmsV' }),
+      ],
+      edges: [
+        te('vSrc', 'value', 'betaV', 'v'),
+        te('betaN', 'v', 'betaV', 's'),
+        te('one', 'v', 'oneMinusBeta', 'a'),
+        te('betaN', 'v', 'oneMinusBeta', 'b'),
+        te('betaV', 'v', 'vNew', 'y'),
+        te('oneMinusBeta', 'v', 'vNew', 's'),
+        te('g2', 'v', 'vNew', 'x'),
+        te('vNew', 'v', 'sqrtV', 'a'),
+        te('epsN', 'v', 'epsV', 's'),
+        te('sqrtV', 'v', 'den', 'a'),
+        te('epsV', 'v', 'den', 'b'),
+        te('den', 'v', 'd', 'b'),
+        te('vNew', 'v', 'vSink', 'next'),
+      ],
+      inputs: [
+        {
+          key: 'g',
+          label: 'g',
+          type: 'vec',
+          targets: [
+            { node: 'g2', port: 'a' },
+            { node: 'g2', port: 'b' },
+            { node: 'd', port: 'a' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'd', label: 'd', type: 'vec', source: { node: 'd', port: 'v' } }],
+    },
+  },
+  adam: {
+    id: 'adam',
+    name: 'Adam',
+    cat: 'Optimizer',
+    cost: '0',
+    desc: 'Bias-corrected first and second moments; d = m̂ / (√v̂ + ε).',
+    details:
+      'A direction block: use it in x − α·d. Keeps m, v and the two bias-correction powers as channels. The bias powers start at β₁ and β₂, matching the first update.',
+    params: [
+      pNum('beta1', 'β₁', 0.9, 'First-moment decay.', { step: 0.01, min: 0, max: 0.999 }),
+      pNum('beta2', 'β₂', 0.999, 'Second-moment decay.', { step: 0.001, min: 0, max: 0.9999 }),
+      pNum('eps', 'ε', 1e-8, 'Denominator floor.', { step: 1e-8, min: 0 }),
+    ],
+    inputs: [vec('g', 'g', 'Gradient at x.')],
+    outputs: [vec('d', 'd', 'Adaptive direction to subtract.')],
+    composite: {
+      channels: [
+        { id: 'adamM', type: 'vec', init: [0, 0] },
+        { id: 'adamV', type: 'vec', init: [0, 0] },
+        { id: 'adamB1', type: 'num', init: 0.9, initBind: 'beta1' },
+        { id: 'adamB2', type: 'num', init: 0.999, initBind: 'beta2' },
+      ],
+      nodes: [
+        tn('mSrc', 'state_src_vec', -1120, 0, { channel: 'adamM' }),
+        tn('vSrc', 'state_src_vec', -1120, 120, { channel: 'adamV' }),
+        tn('b1Src', 'state_src_num', -1120, 240, { channel: 'adamB1' }),
+        tn('b2Src', 'state_src_num', -1120, 360, { channel: 'adamB2' }),
+        tn('g2', 'vec_mul', -900, 0),
+        tn('beta1N', 'num_const', -900, 500, { v: 0.9 }, { v: 'beta1' }),
+        tn('beta2N', 'num_const', -900, 620, { v: 0.999 }, { v: 'beta2' }),
+        tn('one', 'num_const', -900, 740, { v: 1 }),
+        tn('c1', 'num_sub', -680, 520),
+        tn('c2', 'num_sub', -680, 640),
+        tn('b1m', 'vec_scale', -680, 0),
+        tn('b2v', 'vec_scale', -680, 120),
+        tn('mNew', 'vec_axpy', -460, 0),
+        tn('vNew', 'vec_axpy', -460, 120),
+        tn('oneMinusB1', 'num_sub', -460, 300),
+        tn('oneMinusB2', 'num_sub', -460, 420),
+        tn('inv1', 'num_div', -240, 300),
+        tn('inv2', 'num_div', -240, 420),
+        tn('mHat', 'vec_scale', -20, 0),
+        tn('vHat', 'vec_scale', -20, 120),
+        tn('sqrtV', 'vec_sqrt', 200, 120),
+        tn('epsN', 'num_const', 200, 240, { v: 1e-8 }, { v: 'eps' }),
+        tn('epsV', 'vec_fill', 420, 240),
+        tn('den', 'vec_add', 500, 120),
+        tn('d', 'vec_div', 720, 0),
+        tn('b1New', 'num_mul', -20, 300),
+        tn('b2New', 'num_mul', -20, 420),
+        tn('mSink', 'state_sink_vec', 940, 0, { channel: 'adamM' }),
+        tn('vSink', 'state_sink_vec', 940, 120, { channel: 'adamV' }),
+        tn('b1Sink', 'state_sink_num', 940, 300, { channel: 'adamB1' }),
+        tn('b2Sink', 'state_sink_num', 940, 420, { channel: 'adamB2' }),
+      ],
+      edges: [
+        te('mSrc', 'value', 'b1m', 'v'),
+        te('beta1N', 'v', 'b1m', 's'),
+        te('b1m', 'v', 'mNew', 'y'),
+        te('c1', 'v', 'mNew', 's'),
+        te('g2', 'v', 'vNew', 'x'),
+        te('vSrc', 'value', 'b2v', 'v'),
+        te('beta2N', 'v', 'b2v', 's'),
+        te('b2v', 'v', 'vNew', 'y'),
+        te('c2', 'v', 'vNew', 's'),
+        te('one', 'v', 'c1', 'a'),
+        te('beta1N', 'v', 'c1', 'b'),
+        te('one', 'v', 'c2', 'a'),
+        te('beta2N', 'v', 'c2', 'b'),
+        te('one', 'v', 'oneMinusB1', 'a'),
+        te('b1Src', 'value', 'oneMinusB1', 'b'),
+        te('one', 'v', 'oneMinusB2', 'a'),
+        te('b2Src', 'value', 'oneMinusB2', 'b'),
+        te('one', 'v', 'inv1', 'a'),
+        te('oneMinusB1', 'v', 'inv1', 'b'),
+        te('one', 'v', 'inv2', 'a'),
+        te('oneMinusB2', 'v', 'inv2', 'b'),
+        te('mNew', 'v', 'mHat', 'v'),
+        te('inv1', 'v', 'mHat', 's'),
+        te('vNew', 'v', 'vHat', 'v'),
+        te('inv2', 'v', 'vHat', 's'),
+        te('vHat', 'v', 'sqrtV', 'a'),
+        te('epsN', 'v', 'epsV', 's'),
+        te('sqrtV', 'v', 'den', 'a'),
+        te('epsV', 'v', 'den', 'b'),
+        te('mHat', 'v', 'd', 'a'),
+        te('den', 'v', 'd', 'b'),
+        te('b1Src', 'value', 'b1New', 'a'),
+        te('beta1N', 'v', 'b1New', 'b'),
+        te('b2Src', 'value', 'b2New', 'a'),
+        te('beta2N', 'v', 'b2New', 'b'),
+        te('mNew', 'v', 'mSink', 'next'),
+        te('vNew', 'v', 'vSink', 'next'),
+        te('b1New', 'v', 'b1Sink', 'next'),
+        te('b2New', 'v', 'b2Sink', 'next'),
+      ],
+      inputs: [
+        {
+          key: 'g',
+          label: 'g',
+          type: 'vec',
+          targets: [
+            { node: 'g2', port: 'a' },
+            { node: 'g2', port: 'b' },
+            { node: 'mNew', port: 'x' },
+          ],
+        },
+      ],
+      outputs: [{ key: 'd', label: 'd', type: 'vec', source: { node: 'd', port: 'v' } }],
+    },
+  },
+  loop_done: {
+    id: 'loop_done',
+    name: 'Loop stop',
+    cat: 'Control',
+    cost: '0',
+    desc: 'Authoring sink: the loop stops when this input is positive.',
+    details:
+      'Place one inside a selected loop body and wire the stop condition into it. It is used only when creating a loop block; in a normal solver graph it does nothing.',
+    inputs: [num('x', 'stop', 'Positive to stop the loop.')],
+    outputs: [],
+    compute: (_c, i) => ({ value: i.x }),
+  },
+  eval_if_missing: {
+    id: 'eval_if_missing',
+    name: 'Eval if missing',
+    cat: 'Control',
+    internal: true,
+    cost: '0–1',
+    desc: 'Lazily evaluates f(x) only when a cache flag says the value is missing.',
+    details:
+      'A small control block used by Compass. When cond > 0 it runs f(x); otherwise it returns the cached value. Only the selected branch is evaluated.',
+    inputs: [
+      num('cond', 'missing', 'Positive when f(x) must be evaluated.'),
+      vec('x', 'x', 'Point to evaluate when missing.'),
+      num('fcur', 'cached', 'Value returned when not missing.'),
+    ],
+    outputs: [num('f', 'f', 'Fresh or cached f(x).')],
+    control: {
+      kind: 'if',
+      condKey: 'cond',
+      then: {
+        nodes: [tn('f', 'f', 0, 0)],
+        edges: [],
+        inputs: [{ key: 'x', label: 'x', type: 'vec', targets: [{ node: 'f', port: 'x' }] }],
+        outputs: [{ key: 'f', label: 'f', type: 'num', source: { node: 'f', port: 'f' } }],
+      },
+      else: {
+        nodes: [tn('zero', 'num_const', 0, 0, { v: 0 }), tn('copy', 'num_add', 120, 0)],
+        edges: [te('zero', 'v', 'copy', 'b')],
+        inputs: [{ key: 'fcur', label: 'cached', type: 'num', targets: [{ node: 'copy', port: 'a' }] }],
+        outputs: [{ key: 'f', label: 'f', type: 'num', source: { node: 'copy', port: 'v' } }],
+      },
+    },
+  },
+  compass_probe: {
+    id: 'compass_probe',
+    name: 'Compass probe',
+    cat: 'Control',
+    internal: true,
+    cost: '1–2',
+    desc: 'One positive probe, then a negative probe only if needed.',
+    details:
+      'The loop body behind Compass. Phase 0 probes x + δ·dir; if that is not better it stops, otherwise phase 1 probes x − δ·dir. Two iterations at most.',
+    probeKind: 'probe',
+    inputs: [
+      vec('x', 'x', 'Base point.'),
+      num('delta', 'δ', 'Probe offset.'),
+      vec('dir', 'dir', 'Unit axis to probe along.'),
+      num('fcur', 'f(x)', 'Current value.'),
+    ],
+    outputs: [
+      vec('xBest', 'x best', 'Best of the current point and the probes.'),
+      num('fBest', 'f best', 'f at the best point.'),
+      num('moved', 'moved', '1 if a probe improved on the current point.'),
+    ],
+    control: {
+      kind: 'loop',
+      maxIter: 2,
+      body: {
+        channels: [
+          { id: 'phase', type: 'num', init: 0 },
+          { id: 'sign', type: 'num', init: 1 },
+        ],
+        nodes: [
+          tn('phaseSrc', 'state_src_num', -820, 0, { channel: 'phase' }),
+          tn('signSrc', 'state_src_num', -820, 120, { channel: 'sign' }),
+          tn('sd', 'num_mul', -600, 120),
+          tn('off', 'vec_scale', -380, 120),
+          tn('p', 'vec_add', -160, 0),
+          tn('fp', 'f', 60, 0),
+          tn('half', 'num_const', -160, 240, { v: 0.5 }),
+          tn('better', 'num_cmp', 280, 0),
+          tn('second', 'num_cmp', 60, 240),
+          tn('done', 'num_max', 500, 120),
+          tn('xBest', 'vec_select', 500, 0),
+          tn('fBest', 'num_select', 500, 260),
+          tn('phase1', 'num_const', 500, 380, { v: 1 }),
+          tn('signM1', 'num_const', 500, 480, { v: -1 }),
+          tn('phaseSink', 'state_sink_num', 720, 380, { channel: 'phase' }),
+          tn('signSink', 'state_sink_num', 720, 480, { channel: 'sign' }),
+        ],
+        edges: [
+          te('signSrc', 'value', 'sd', 'a'),
+          te('sd', 'v', 'off', 's'),
+          te('off', 'v', 'p', 'b'),
+          te('p', 'v', 'fp', 'x'),
+          te('fp', 'f', 'better', 'a'),
+          te('half', 'v', 'second', 'a'),
+          te('phaseSrc', 'value', 'second', 'b'),
+          te('better', 'v', 'done', 'a'),
+          te('second', 'v', 'done', 'b'),
+          te('better', 'v', 'xBest', 'c'),
+          te('p', 'v', 'xBest', 'a'),
+          te('better', 'v', 'fBest', 'c'),
+          te('fp', 'f', 'fBest', 'a'),
+          te('phase1', 'v', 'phaseSink', 'next'),
+          te('signM1', 'v', 'signSink', 'next'),
+        ],
+        inputs: [
+          {
+            key: 'x',
+            label: 'x',
+            type: 'vec',
+            targets: [
+              { node: 'p', port: 'a' },
+              { node: 'xBest', port: 'b' },
+            ],
+          },
+          { key: 'delta', label: 'δ', type: 'num', targets: [{ node: 'sd', port: 'b' }] },
+          { key: 'dir', label: 'dir', type: 'vec', targets: [{ node: 'off', port: 'v' }] },
+          {
+            key: 'fcur',
+            label: 'f(x)',
+            type: 'num',
+            targets: [
+              { node: 'better', port: 'b' },
+              { node: 'fBest', port: 'b' },
+            ],
+          },
+        ],
+        outputs: [
+          { key: 'xBest', label: 'x best', type: 'vec', source: { node: 'xBest', port: 'v' } },
+          { key: 'fBest', label: 'f best', type: 'num', source: { node: 'fBest', port: 'v' } },
+          { key: 'moved', label: 'moved', type: 'num', source: { node: 'better', port: 'v' } },
+          { key: 'done', label: 'done', type: 'num', source: { node: 'done', port: 'v' } },
+        ],
+      },
     },
   },
   compass: {
     id: 'compass',
     name: 'Compass search',
-    cat: 'Update',
+    cat: 'Search',
     cost: '1–2',
-    shortcut: true,
     desc: 'A stateful 0th-order search: probe ±δ along alternating axes, move to the best, shrink on failure.',
     details:
-      'Keeps the axis, step and last value internally. After a full failed cycle (both axes), δ is multiplied by shrink. Steady-state cost is one or two probes per iteration.',
+      'A definition over channels and a two-phase probe loop. Axis, step, failure streak and the cached f(x) are explicit channels. After a full failed cycle (both axes), δ is multiplied by shrink. Steady-state cost is one or two probes per iteration.',
+    probeKind: 'probe',
     params: [
       pNum('delta0', 'δ₀', 0.5, 'Initial probe step.', { step: 0.05, min: 1e-6 }),
       pNum('shrink', 'shrink', 0.5, 'Step shrink factor after a full failed cycle.', { step: 0.05, min: 0.05, max: 0.95 }),
@@ -701,52 +2488,93 @@ export const BLOCKS = {
       num('f', 'f', 'Best f seen on this move.'),
       num('delta', 'δ', 'Current probe step.'),
     ],
-    compute: (ctx, i, p, node) => {
-      const key = `compass:${node.id}`;
-      const x = i.x || [0, 0];
-      const xKey = `${x[0]}|${x[1]}`;
-      let st = ctx.getState(key, null);
-      if (!st) st = { axis: 0, delta: Math.abs(numParam(p, 'delta0', 0.5)) || 0.5, lastF: null, lastKey: null, failStreak: 0 };
-      const fcur = st.lastKey === xKey && st.lastF !== null ? st.lastF : ctx.f(x, 'probe');
-      const shrink = Math.min(0.95, Math.max(0.05, numParam(p, 'shrink', 0.5)));
-      const dir = st.axis === 0 ? [1, 0] : [0, 1];
-      let bestX = x;
-      let bestF = fcur;
-      let moved = false;
-      const pPlus = [x[0] + dir[0] * st.delta, x[1] + dir[1] * st.delta];
-      const fPlus = ctx.f(pPlus, 'probe');
-      if (fPlus < bestF) {
-        bestX = pPlus;
-        bestF = fPlus;
-        moved = true;
-      } else {
-        const pMinus = [x[0] - dir[0] * st.delta, x[1] - dir[1] * st.delta];
-        const fMinus = ctx.f(pMinus, 'probe');
-        if (fMinus < bestF) {
-          bestX = pMinus;
-          bestF = fMinus;
-          moved = true;
-        }
-      }
-      let delta = st.delta;
-      let failStreak = st.failStreak || 0;
-      if (moved) {
-        failStreak = 0;
-      } else {
-        failStreak += 1;
-        if (failStreak >= 2) {
-          delta = Math.max(1e-12, delta * shrink);
-          failStreak = 0;
-        }
-      }
-      ctx.setState(key, {
-        axis: 1 - st.axis,
-        delta,
-        lastF: bestF,
-        lastKey: `${bestX[0]}|${bestX[1]}`,
-        failStreak,
-      });
-      return { xnew: bestX, f: bestF, delta };
+    composite: {
+      channels: [
+        { id: 'axis', type: 'num', init: 0 },
+        { id: 'delta', type: 'num', init: 0.5, initBind: 'delta0' },
+        { id: 'failStreak', type: 'num', init: 0 },
+        { id: 'fcur', type: 'num', init: 0 },
+        { id: 'have', type: 'num', init: 0 },
+      ],
+      nodes: [
+        tn('axisSrc', 'state_src_num', -900, 0, { channel: 'axis' }),
+        tn('deltaSrc', 'state_src_num', -900, 120, { channel: 'delta' }),
+        tn('failSrc', 'state_src_num', -900, 240, { channel: 'failStreak' }),
+        tn('fcurSrc', 'state_src_num', -900, 360, { channel: 'fcur' }),
+        tn('haveSrc', 'state_src_num', -900, 480, { channel: 'have' }),
+        tn('zero', 'num_const', -680, 600, { v: 0 }),
+        tn('one', 'num_const', -680, 700, { v: 1 }),
+        tn('thresh', 'num_const', -680, 800, { v: 1.5 }),
+        tn('shrinkN', 'num_const', -680, 900, { v: 0.5 }, { v: 'shrink' }),
+        tn('e1', 'vec_const', -680, 1000, { x: 1, y: 0 }),
+        tn('e2', 'vec_const', -680, 1100, { x: 0, y: 1 }),
+        tn('dir', 'vec_select', -440, 1000),
+        tn('missing', 'num_sub', -440, 480),
+        tn('fNow', 'eval_if_missing', -220, 360),
+        tn('probe', 'compass_probe', 40, 120),
+        tn('failPlus', 'num_add', 260, 700),
+        tn('failInc', 'num_select', 480, 700),
+        tn('shrinkNow', 'num_cmp', 480, 820),
+        tn('deltaShrunk', 'num_mul', 700, 900),
+        tn('deltaNext', 'num_select', 920, 820),
+        tn('failNext', 'num_select', 920, 700),
+        tn('axisNext', 'num_sub', 700, 480),
+        tn('axisSink', 'state_sink_num', 1140, 480, { channel: 'axis' }),
+        tn('deltaSink', 'state_sink_num', 1140, 820, { channel: 'delta' }),
+        tn('failSink', 'state_sink_num', 1140, 700, { channel: 'failStreak' }),
+        tn('fcurSink', 'state_sink_num', 1140, 360, { channel: 'fcur' }),
+        tn('haveSink', 'state_sink_num', 1140, 240, { channel: 'have' }),
+      ],
+      edges: [
+        te('axisSrc', 'value', 'dir', 'c'),
+        te('e2', 'v', 'dir', 'a'),
+        te('e1', 'v', 'dir', 'b'),
+        te('one', 'v', 'missing', 'a'),
+        te('haveSrc', 'value', 'missing', 'b'),
+        te('missing', 'v', 'fNow', 'cond'),
+        te('fcurSrc', 'value', 'fNow', 'fcur'),
+        te('fNow', 'f', 'probe', 'fcur'),
+        te('deltaSrc', 'value', 'probe', 'delta'),
+        te('dir', 'v', 'probe', 'dir'),
+        te('probe', 'moved', 'failInc', 'c'),
+        te('failSrc', 'value', 'failPlus', 'a'),
+        te('one', 'v', 'failPlus', 'b'),
+        te('zero', 'v', 'failInc', 'a'),
+        te('failPlus', 'v', 'failInc', 'b'),
+        te('thresh', 'v', 'shrinkNow', 'a'),
+        te('failInc', 'v', 'shrinkNow', 'b'),
+        te('deltaSrc', 'value', 'deltaShrunk', 'a'),
+        te('shrinkN', 'v', 'deltaShrunk', 'b'),
+        te('shrinkNow', 'v', 'deltaNext', 'c'),
+        te('deltaShrunk', 'v', 'deltaNext', 'a'),
+        te('deltaSrc', 'value', 'deltaNext', 'b'),
+        te('shrinkNow', 'v', 'failNext', 'c'),
+        te('zero', 'v', 'failNext', 'a'),
+        te('failInc', 'v', 'failNext', 'b'),
+        te('one', 'v', 'axisNext', 'a'),
+        te('axisSrc', 'value', 'axisNext', 'b'),
+        te('axisNext', 'v', 'axisSink', 'next'),
+        te('deltaNext', 'v', 'deltaSink', 'next'),
+        te('failNext', 'v', 'failSink', 'next'),
+        te('probe', 'fBest', 'fcurSink', 'next'),
+        te('one', 'v', 'haveSink', 'next'),
+      ],
+      inputs: [
+        {
+          key: 'x',
+          label: 'x',
+          type: 'vec',
+          targets: [
+            { node: 'fNow', port: 'x' },
+            { node: 'probe', port: 'x' },
+          ],
+        },
+      ],
+      outputs: [
+        { key: 'xnew', label: 'x′', type: 'vec', source: { node: 'probe', port: 'xBest' } },
+        { key: 'f', label: 'f', type: 'num', source: { node: 'probe', port: 'fBest' } },
+        { key: 'delta', label: 'δ', type: 'num', source: { node: 'deltaNext', port: 'v' } },
+      ],
     },
   },
 
@@ -754,10 +2582,11 @@ export const BLOCKS = {
   update: {
     id: 'update',
     name: 'Move',
-    cat: 'Update',
+    cat: 'Step',
     cost: '0',
     desc: 'x′ = x − α·d (or +, with the sign flip).',
-    details: 'The direction d is subtracted, so a gradient goes in directly and a Newton/BFGS direction is H·g.',
+    details:
+      'A definition over scalar multiply, s·v and a − b. The direction d is subtracted, so a gradient goes in directly and a Newton/BFGS direction is H·g.',
     params: [
       {
         key: 'sign',
@@ -777,24 +2606,79 @@ export const BLOCKS = {
       num('a', 'α', 'Step size.'),
     ],
     outputs: [vec('xnew', 'x′', 'Next point.')],
-    compute: (_c, i, p) => {
-      const x = i.x || [0, 0];
-      const d = i.d || [0, 0];
-      const a = i.a ?? 0;
-      const sign = p?.sign === -1 ? -1 : 1;
-      return { xnew: sub(x, scale(d, sign * a)) };
+    composite: {
+      nodes: [
+        tn('sign', 'num_const', -300, 0, { v: 1 }, { v: 'sign' }),
+        tn('sa', 'num_mul', -80, 0),
+        tn('scaled', 'vec_scale', 140, 0),
+        tn('xnew', 'vec_sub', 360, 0),
+      ],
+      edges: [
+        te('sign', 'v', 'sa', 'b'),
+        te('sa', 'v', 'scaled', 's'),
+        te('scaled', 'v', 'xnew', 'b'),
+      ],
+      inputs: [
+        { key: 'x', label: 'x', type: 'vec', targets: [{ node: 'xnew', port: 'a' }] },
+        { key: 'd', label: 'd', type: 'vec', targets: [{ node: 'scaled', port: 'v' }] },
+        { key: 'a', label: 'α', type: 'num', targets: [{ node: 'sa', port: 'a' }] },
+      ],
+      outputs: [{ key: 'xnew', label: 'x′', type: 'vec', source: { node: 'xnew', port: 'v' } }],
     },
   },
 
   rand_vec: {
     id: 'rand_vec',
-    name: 'Random vector',
+    name: 'U[−1,1]²',
     cat: 'Vector',
     cost: '0',
-    desc: 'Deterministic, seeded random direction in [−1, 1]².',
+    desc: 'Two uniform samples mapped to [−1, 1)².',
+    details: 'Sugar over two U(0,1) samples, a · b and [a, b].',
     inputs: [],
-    outputs: [vec('v', 'v', 'Random vector.')],
-    compute: (ctx) => ({ v: [ctx.random() * 2 - 1, ctx.random() * 2 - 1] }),
+    outputs: [vec('v', 'v', 'Uniform random vector.')],
+    composite: {
+      nodes: [
+        tn('xU', 'num_rand', -520, 0),
+        tn('yU', 'num_rand', -520, 120),
+        tn('two', 'num_const', -520, 240, { v: 2 }),
+        tn('one', 'num_const', -520, 360, { v: 1 }),
+        tn('x2', 'num_mul', -300, 0),
+        tn('x', 'num_sub', -80, 0),
+        tn('y2', 'num_mul', -300, 120),
+        tn('y', 'num_sub', -80, 120),
+        tn('v', 'vec_from', 140, 60),
+      ],
+      edges: [
+        te('xU', 'v', 'x2', 'a'),
+        te('two', 'v', 'x2', 'b'),
+        te('x2', 'v', 'x', 'a'),
+        te('one', 'v', 'x', 'b'),
+        te('yU', 'v', 'y2', 'a'),
+        te('two', 'v', 'y2', 'b'),
+        te('y2', 'v', 'y', 'a'),
+        te('one', 'v', 'y', 'b'),
+        te('x', 'v', 'v', 'x'),
+        te('y', 'v', 'v', 'y'),
+      ],
+      inputs: [],
+      outputs: [{ key: 'v', label: 'v', type: 'vec', source: { node: 'v', port: 'v' } }],
+    },
+  },
+  randn_vec: {
+    id: 'randn_vec',
+    name: 'N(0,1)²',
+    cat: 'Vector',
+    cost: '0',
+    desc: 'A standard-normal vector.',
+    details: 'Sugar over two N(0,1) samples and [a, b].',
+    inputs: [],
+    outputs: [vec('v', 'v', 'Normal random vector.')],
+    composite: {
+      nodes: [tn('x', 'num_randn', -200, 0), tn('y', 'num_randn', -200, 120), tn('v', 'vec_from', 20, 60)],
+      edges: [te('x', 'v', 'v', 'x'), te('y', 'v', 'v', 'y')],
+      inputs: [],
+      outputs: [{ key: 'v', label: 'v', type: 'vec', source: { node: 'v', port: 'v' } }],
+    },
   },
 };
 

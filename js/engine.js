@@ -1,6 +1,7 @@
 // Oracle (evaluation accounting), graph execution, and the iteration driver.
 
 import { getBlockDef, getCustomDef } from './custom.js';
+import { materializeChannels, materializeNodes } from './composite.js';
 import { makeRng, norm, norm2, sub } from './math.js';
 
 export class BudgetError extends Error {
@@ -11,6 +12,12 @@ export class BudgetError extends Error {
 }
 
 const pointKey = (p) => `${p[0]}|${p[1]}`;
+
+// What an evaluation returns, and what it costs. There is one ledger; every
+// budget-touching block goes through `query`. Order 0 is the plain function
+// evaluation; orders 1 and 2 are the oracle's exact derivative modes.
+export const EVAL_ORDER = { value: 0, gradient: 1, hessian: 2 };
+export const EVAL_COST = [1, 2, 4];
 
 function cloneInit(init, type) {
   if (type === 'vec') return Array.isArray(init) ? [...init] : [0, 0];
@@ -43,40 +50,37 @@ export class Oracle {
     this.used += n;
   }
 
-  eval(point, kind = 'f') {
-    if (!point || !Number.isFinite(point[0]) || !Number.isFinite(point[1])) {
-      this._charge(1);
+  /**
+   * One evaluation request. `order` selects value / gradient / Hessian; each
+   * is memoised separately because each is a distinct oracle query.
+   */
+  query(point, order = 0, kind = 'f') {
+    const o =
+      order === EVAL_ORDER.gradient || order === EVAL_ORDER.hessian ? order : EVAL_ORDER.value;
+    const cost = EVAL_COST[o];
+    const finite = point && Number.isFinite(point[0]) && Number.isFinite(point[1]);
+    if (!finite) {
+      this._charge(cost);
+      if (o === 1) return [NaN, NaN];
+      if (o === 2) return [[NaN, NaN], [NaN, NaN]];
       return NaN;
     }
-    const key = `f:${pointKey(point)}`;
+    const key = `e${o}:${pointKey(point)}`;
     const hit = this.memo.get(key);
-    if (hit) return hit.f;
-    this._charge(1);
-    const f = this.level.objective.f(point[0], point[1]);
-    const rec = { x: point[0], y: point[1], f, kind };
-    this.memo.set(key, rec);
-    this.probes.push(rec);
-    return f;
+    if (hit) return hit.value;
+    this._charge(cost);
+    let value;
+    if (o === 1) value = this.level.objective.grad(point[0], point[1]);
+    else if (o === 2) value = this.level.objective.hess(point[0], point[1]);
+    else value = this.level.objective.f(point[0], point[1]);
+    this.memo.set(key, { value });
+    if (o === 0) this.probes.push({ x: point[0], y: point[1], f: value, kind });
+    return value;
   }
 
-  grad(point) {
-    const key = `g:${pointKey(point)}`;
-    const hit = this.memo.get(key);
-    if (hit) return hit.g;
-    this._charge(2);
-    const g = this.level.objective.grad(point[0], point[1]);
-    this.memo.set(key, { g });
-    return g;
-  }
-
-  hess(point) {
-    const key = `h:${pointKey(point)}`;
-    const hit = this.memo.get(key);
-    if (hit) return hit.H;
-    this._charge(4);
-    const H = this.level.objective.hess(point[0], point[1]);
-    this.memo.set(key, { H });
-    return H;
+  /** Compatibility shorthands for the order-0 evaluation. */
+  eval(point, kind = 'f') {
+    return this.query(point, 0, kind);
   }
 }
 
@@ -175,20 +179,25 @@ export function validateGraph(graph) {
   return problems;
 }
 
-const customStack = new Set();
+const compoundStack = new Set();
 
-function executeCustomBlock(def, ctx, inputValues, node) {
-  if (customStack.has(def.id)) throw new Error(`Recursive custom block "${def.name}".`);
-  if (customStack.size > 8) throw new Error('Custom block nesting is too deep.');
-  customStack.add(def.id);
+// One executor for both custom blocks and built-in composite blocks. A
+// definition is plain data: { channels, nodes, edges, inputs, outputs }.
+function executeCompoundBlock(def, ctx, inputValues, node, guardKey) {
+  if (compoundStack.has(guardKey)) throw new Error(`Recursive composite block "${def.name || guardKey}".`);
+  if (compoundStack.size > 8) throw new Error('Composite block nesting is too deep.');
+  compoundStack.add(guardKey);
   try {
     const scope = `cb:${node.id}:`;
+    const channels = materializeChannels(def.channels, node.params);
+    const nodes = materializeNodes(def.nodes, node.params);
     const subCtx = {
       ...ctx,
+      f: def.probeKind ? (p, kind) => ctx.f(p, kind || def.probeKind) : ctx.f,
       getState: (key, init) => ctx.getState(scope + key, init),
       setState: (key, value) => ctx.setState(scope + key, value),
       channel: (id) => {
-        const ch = (def.channels || []).find((c) => c.id === id);
+        const ch = channels.find((c) => c.id === id);
         return ctx.getState(scope + 'ch:' + id, cloneInit(ch?.init, ch?.type));
       },
     };
@@ -201,14 +210,10 @@ function executeCustomBlock(def, ctx, inputValues, node) {
       }
     }
 
-    const values = executeGraph(
-      { nodes: def.nodes || [], edges: def.edges || [], channels: def.channels || [] },
-      subCtx,
-      { seeds },
-    );
+    const values = executeGraph({ nodes, edges: def.edges || [], channels }, subCtx, { seeds });
 
-    for (const ch of def.channels || []) {
-      const sink = (def.nodes || []).find(
+    for (const ch of channels) {
+      const sink = nodes.find(
         (n) => n.block === `state_sink_${ch.type}` && n.params?.channel === ch.id,
       );
       const v = sink ? values[sink.id]?.value : undefined;
@@ -221,8 +226,114 @@ function executeCustomBlock(def, ctx, inputValues, node) {
     }
     return out;
   } finally {
-    customStack.delete(def.id);
+    compoundStack.delete(guardKey);
   }
+}
+
+const CONTROL_MAX_ITER = 64;
+
+/**
+ * Control blocks own a body graph and run it with local state. `loop` runs the
+ * body until its `done` output is positive or `maxIterParam` is reached;
+ * `setup`, if present, runs once and its outputs are added to the body inputs.
+ * `if` runs one of two bodies based on `cond`.
+ */
+function executeControlBlock(def, ctx, inputValues, node) {
+  const control = def.control;
+  const actx = def.probeKind
+    ? { ...ctx, f: (p, kind) => ctx.f(p, kind || def.probeKind) }
+    : ctx;
+
+  if (control.kind === 'if') {
+    const branch = (inputValues[control.condKey || 'cond'] || 0) > 0 ? control.then : control.else;
+    if (!branch) return {};
+    return executeCompoundBlock(
+      branch,
+      actx,
+      inputValues,
+      { ...node, id: `${node.id}:if` },
+      `${def.id}:if`,
+    );
+  }
+
+  if (control.kind !== 'loop') throw new Error(`Unknown control kind "${control.kind}".`);
+
+  const vars = { ...inputValues };
+  if (control.setup) {
+    const setupOut = executeCompoundBlock(
+      control.setup,
+      actx,
+      inputValues,
+      { ...node, id: `${node.id}:setup` },
+      `${def.id}:setup`,
+    );
+    Object.assign(vars, setupOut);
+  }
+
+  const rawMax = control.maxIterParam ? node.params?.[control.maxIterParam] : control.maxIter;
+  const fallback = control.maxIter ?? 20;
+  const maxIter = Math.min(
+    CONTROL_MAX_ITER,
+    Math.max(1, Math.round(Number.isFinite(rawMax) ? rawMax : fallback)),
+  );
+
+  const local = {};
+  const bodyNode = { ...node, id: `${node.id}:body` };
+  const loopCtx = {
+    ...actx,
+    getState: (key, init) => (key in local ? local[key] : init),
+    setState: (key, value) => {
+      local[key] = value;
+    },
+  };
+
+  let out = {};
+  for (let k = 0; k < maxIter; k++) {
+    out = executeCompoundBlock(control.body, loopCtx, vars, bodyNode, `${def.id}:body`);
+    if (out.done !== undefined && out.done > 0) break;
+  }
+  const result = { ...out };
+  delete result.done;
+  return result;
+}
+
+/**
+ * Runs a definition-like object (composite/custom body) for several steps with
+ * persistent local state. This is the sandbox used for recipe recognition; it
+ * never touches the level budget or the oracle.
+ */
+export function runDefinition(def, inputSteps, params = {}, options = {}) {
+  const state = {};
+  const oracle = options.oracle || null;
+  const unsupported = () => {
+    throw new Error('recipe recognition does not evaluate this oracle mode');
+  };
+  const ctx = {
+    getState: (key, init) => (key in state ? state[key] : init),
+    setState: (key, value) => {
+      state[key] = value;
+    },
+    query: (p, order) => {
+      if (order === 0 && oracle?.f) return oracle.f(p);
+      if (order === 1 && oracle?.grad) return oracle.grad(p);
+      if (order === 2 && oracle?.hess) return oracle.hess(p);
+      return unsupported();
+    },
+    f: (p) => (oracle?.f ? oracle.f(p) : unsupported()),
+    grad: (p) => (oracle?.grad ? oracle.grad(p) : unsupported()),
+    hess: (p) => (oracle?.hess ? oracle.hess(p) : unsupported()),
+    random: makeRng(0x5eed),
+  };
+  const node = { id: 'recipe', params };
+  const out = [];
+  for (const inputs of inputSteps) {
+    if (def.control) {
+      out.push(executeControlBlock({ ...def, id: def.id || 'recipe' }, ctx, inputs, node));
+    } else {
+      out.push(executeCompoundBlock(def, ctx, inputs, node, `recipe:${def.id || 'anon'}`));
+    }
+  }
+  return out;
 }
 
 /** Executes the DAG once. `values[nodeId][port]` is the result. */
@@ -254,7 +365,15 @@ export function executeGraph(graph, ctx, options = {}) {
     if (def.custom) {
       const customDef = getCustomDef(def.id);
       if (!customDef) throw new Error(`Missing custom block "${def.id}".`);
-      out = executeCustomBlock(customDef, ctx, inp, node);
+      if (customDef.control) {
+        out = executeControlBlock({ ...customDef, id: def.id }, ctx, inp, node);
+      } else {
+        out = executeCompoundBlock(customDef, ctx, inp, node, def.id);
+      }
+    } else if (def.control) {
+      out = executeControlBlock(def, ctx, inp, node);
+    } else if (def.composite) {
+      out = executeCompoundBlock(def.composite, ctx, inp, node, def.id);
     } else {
       out = def.compute ? def.compute(ctx, inp, node.params || {}, node) || {} : {};
     }
@@ -319,9 +438,10 @@ export class Engine {
     const ctx = {
       x: this.x,
       iter: this.iter,
-      f: (p, kind) => self.oracle.eval(p, kind),
-      grad: (p) => self.oracle.grad(p),
-      hess: (p) => self.oracle.hess(p),
+      query: (p, order, kind) => self.oracle.query(p, order, kind),
+      f: (p, kind) => self.oracle.query(p, 0, kind),
+      grad: (p) => self.oracle.query(p, 1),
+      hess: (p) => self.oracle.query(p, 2),
       getState: (key, init) => (key in prevState ? prevState[key] : init),
       setState: (key, value) => {
         nextState[key] = value;

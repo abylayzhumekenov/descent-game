@@ -1,9 +1,9 @@
 // Hand-rolled dataflow graph editor: pan/zoom, draggable nodes, typed ports,
 // bezier wires, inline parameters. No frameworks, no dependencies.
 
-import { getBlockDef, registerCustomBlock, groupSelection as makeGroupedBlock, unpackCustomBlock, getCustomDef } from './custom.js';
+import { getBlockDef, registerCustomBlock, groupSelection as makeGroupedBlock, makeLoopBlock, makeConditionalBlock, unpackCustomBlock, unpackControlBlock, getCustomDef } from './custom.js';
 import { fmtNum, fmtVec, fmtMat } from './math.js';
-import { buildDecomposition } from './decompose.js';
+import { buildDecomposition, decomposeNodeInGraph } from './decompose.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const NODE_W = 188;
@@ -771,6 +771,55 @@ export class GraphEditor {
     return { ok: true, def: result.def };
   }
 
+  unpackControlBlock(id) {
+    const node = this.graph.nodes.find((n) => n.id === id);
+    if (!node) return false;
+    this.checkpoint();
+    const result = unpackControlBlock(this.graph, id);
+    if (result.error) return false;
+    this.selectedIds.clear();
+    this.selectedId = null;
+    this.opts.onSelect?.(null);
+    this.render();
+    this.opts.onChange?.({ type: 'unpack', id });
+    requestAnimationFrame(() => this.focusNodes(result.nodes));
+    return true;
+  }
+
+  createLoopBlock(name, description, maxIter) {
+    const ids = [...this.selectedIds];
+    if (ids.length < 2) return { error: 'Select at least two blocks to form a loop body.' };
+    this.checkpoint();
+    const result = makeLoopBlock(this.graph, ids, name, description, maxIter);
+    if (result.error) return result;
+    registerCustomBlock(result.def);
+    this.available.add(result.def.id);
+    this.selectedIds.clear();
+    this.selectedId = result.node.id;
+    this.render();
+    this.select(result.node.id);
+    this.opts.onChange?.({ type: 'loop', def: result.def });
+    requestAnimationFrame(() => this.fitView());
+    return { ok: true, def: result.def };
+  }
+
+  createConditionalBlock(name, description) {
+    const ids = [...this.selectedIds];
+    if (ids.length < 2) return { error: 'Select at least two blocks to form a branch body.' };
+    this.checkpoint();
+    const result = makeConditionalBlock(this.graph, ids, name, description);
+    if (result.error) return result;
+    registerCustomBlock(result.def);
+    this.available.add(result.def.id);
+    this.selectedIds.clear();
+    this.selectedId = result.node.id;
+    this.render();
+    this.select(result.node.id);
+    this.opts.onChange?.({ type: 'branch', def: result.def });
+    requestAnimationFrame(() => this.fitView());
+    return { ok: true, def: result.def };
+  }
+
   graphBounds() {
     let minX = Infinity;
     let minY = Infinity;
@@ -838,49 +887,20 @@ export class GraphEditor {
     if (!result) return false;
     const name = getBlockDef(node.block)?.name || node.block;
     const ok = confirm(
-      `Decompose ${name} into ${result.nodes.length} primitive blocks?\n\nThe shortcut's internal state will be replaced by new state channels and will start fresh.`,
+      `Decompose ${name} into ${result.nodes.length} primitive blocks?\n\nAny internal state becomes explicit state channels and starts fresh.`,
     );
     if (!ok) return false;
     this.checkpoint();
 
-    const oldEdges = this.graph.edges.filter((e) => e.from === id || e.to === id);
-    this.graph.nodes = this.graph.nodes.filter((n) => n.id !== id);
-    this.graph.edges = this.graph.edges.filter((e) => e.from !== id && e.to !== id);
-
-    if (!this.graph.channels) this.graph.channels = [];
-    for (const ch of result.channels) {
-      if (!this.graph.channels.some((c) => c.id === ch.id)) this.graph.channels.push(ch);
-    }
-    // Place the expanded graph in a clear band below the existing solver.
-    const bounds = this.graphBounds();
-    const top = Math.min(...result.nodes.map((n) => n.y));
-    const dy = bounds.maxY + 140 - top;
-    for (const n of result.nodes) n.y += dy;
-    this.graph.nodes.push(...result.nodes);
-    this.graph.edges.push(...result.edges);
-
-    const addEdge = (from, fromPort, to, toPort) => {
-      this.graph.edges = this.graph.edges.filter((e) => !(e.to === to && e.toPort === toPort));
-      this.graph.edges.push({ id: `e_${this.edgeSeq++}`, from, fromPort, to, toPort });
-    };
-    for (const ed of oldEdges) {
-      if (ed.to === id) {
-        for (const t of result.boundary.inputs?.[ed.toPort] || []) {
-          addEdge(ed.from, ed.fromPort, t.node, t.port);
-        }
-      }
-      if (ed.from === id) {
-        const out = result.boundary.outputs?.[ed.fromPort];
-        if (out) addEdge(out.node, out.port, ed.to, ed.toPort);
-      }
-    }
+    const expanded = decomposeNodeInGraph(this.graph, id);
+    if (!expanded) return false;
 
     this.selectedId = null;
     this.selectedIds.clear();
     this.opts.onSelect?.(null);
     this.render();
     this.opts.onChange?.({ type: 'decompose', id });
-    requestAnimationFrame(() => this.focusNodes(result.nodes));
+    requestAnimationFrame(() => this.focusNodes(expanded.nodes));
     return true;
   }
 

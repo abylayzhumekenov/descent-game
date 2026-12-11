@@ -1,7 +1,7 @@
 // Headless check: build Momentum and BFGS from primitives using state channels.
 import { LEVEL_BY_ID, starterGraph } from '../js/levels.js';
 import { Engine, validateGraph } from '../js/engine.js';
-import { decomposeBfgs } from '../js/decompose.js';
+import { buildDecomposition } from '../js/decompose.js';
 
 function addChannelNodes(graph, channel) {
   const id = channel.id;
@@ -32,7 +32,6 @@ function momentumGraph() {
     E('scalev', 'v', 'addv', 'a'),
     E('grad', 'g', 'addv', 'b'),
     E('addv', 'v', sink, 'next'),
-    E('addv', 'v', 'bt', 'd'),
     E('addv', 'v', 'update', 'd'),
   );
   return g;
@@ -40,14 +39,15 @@ function momentumGraph() {
 
 function bfgsGraph() {
   const g = starterGraph(LEVEL_BY_ID.l7);
-  const dec = decomposeBfgs({ id: 'bfgsx', block: 'bfgs', x: 0, y: 0, params: {} }, { channels: [] });
+  const stepNode = g.nodes.find((n) => n.id === 'step');
+  if (stepNode) stepNode.params.alpha = 1;
+  const dec = buildDecomposition({ id: 'bfgsx', block: 'bfgs', x: 0, y: 0, params: {} }, { channels: [] });
   g.channels = dec.channels;
   g.nodes.push(...dec.nodes);
   g.edges.push(...dec.edges);
   g.edges = g.edges.filter((e) => !(e.from === 'grad' && e.toPort === 'd'));
   for (const t of dec.boundary.inputs.x) g.edges.push(E('src', 'x', t.node, t.port));
   for (const t of dec.boundary.inputs.g) g.edges.push(E('grad', 'g', t.node, t.port));
-  g.edges.push(E(dec.boundary.outputs.d.node, dec.boundary.outputs.d.port, 'bt', 'd'));
   g.edges.push(E(dec.boundary.outputs.d.node, dec.boundary.outputs.d.port, 'update', 'd'));
   return g;
 }

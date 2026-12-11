@@ -1,7 +1,7 @@
 // Headless calibration harness. Builds reference solvers and reports
 // evals/iterations per map. Zero dependencies:  node tools/calibrate.mjs
 
-import { LEVELS, LEVEL_BY_ID } from '../js/levels.js';
+import { LEVELS, LEVEL_BY_ID, starterGraph } from '../js/levels.js';
 import { Engine } from '../js/engine.js';
 
 let id = 0;
@@ -38,23 +38,53 @@ function gdFixed(alpha = 0.3, h = 1e-3, grad = 'grad_fwd') {
   };
 }
 
-function gdBT(h = 1e-4, grad = 'grad_central', alpha0 = 1, rho = 0.5) {
+function randomSearch(delta = 0.5) {
   id = 0;
   return {
     nodes: [
       src(),
       N('f', 0, 0, {}, 'f'),
+      N('rand_vec', 0, 0, {}, 'r'),
+      N('num_const', 0, 0, { v: delta }, 'd'),
+      N('vec_scale', 0, 0, {}, 'sc'),
+      N('vec_add', 0, 0, {}, 'add'),
+      N('probe', 0, 0, {}, 'p'),
+      N('num_cmp', 0, 0, {}, 'cmp'),
+      N('vec_select', 0, 0, {}, 'sel'),
+      sink(),
+    ],
+    edges: [
+      E('src', 'x', 'f', 'x'),
+      E('r', 'v', 'sc', 'v'),
+      E('d', 'v', 'sc', 's'),
+      E('src', 'x', 'add', 'a'),
+      E('sc', 'v', 'add', 'b'),
+      E('src', 'x', 'p', 'x'),
+      E('sc', 'v', 'p', 'd'),
+      E('p', 'f', 'cmp', 'a'),
+      E('f', 'f', 'cmp', 'b'),
+      E('cmp', 'v', 'sel', 'c'),
+      E('add', 'v', 'sel', 'a'),
+      E('src', 'x', 'sel', 'b'),
+      E('sel', 'v', 'sink', 'x'),
+    ],
+  };
+}
+
+function gdBT(h = 1e-4, grad = 'grad_central', alpha0 = 1, rho = 0.5) {
+  id = 0;
+  return {
+    nodes: [
+      src(),
       N(grad, 0, 0, { h }, 'g'),
       N('backtrack', 0, 0, { alpha0, rho }, 'bt'),
       N('update', 0, 0, { sign: 1 }, 'u'),
       sink(),
     ],
     edges: [
-      E('src', 'x', 'f', 'x'),
       E('src', 'x', 'g', 'x'),
       E('src', 'x', 'bt', 'x'),
       E('g', 'g', 'bt', 'd'),
-      E('f', 'f', 'bt', 'f0'),
       E('src', 'x', 'u', 'x'),
       E('g', 'g', 'u', 'd'),
       E('bt', 'alpha', 'u', 'a'),
@@ -68,7 +98,6 @@ function momentumBT(beta = 0.9, h = 1e-4, grad = 'grad_central', alpha0 = 1, rho
   return {
     nodes: [
       src(),
-      N('f', 0, 0, {}, 'f'),
       N(grad, 0, 0, { h }, 'g'),
       N('momentum', 0, 0, { beta }, 'm'),
       N('backtrack', 0, 0, { alpha0, rho }, 'bt'),
@@ -76,13 +105,11 @@ function momentumBT(beta = 0.9, h = 1e-4, grad = 'grad_central', alpha0 = 1, rho
       sink(),
     ],
     edges: [
-      E('src', 'x', 'f', 'x'),
       E('src', 'x', 'g', 'x'),
       E('src', 'x', 'm', 'x'),
       E('src', 'x', 'bt', 'x'),
       E('g', 'g', 'm', 'g'),
       E('m', 'v', 'bt', 'd'),
-      E('f', 'f', 'bt', 'f0'),
       E('src', 'x', 'u', 'x'),
       E('m', 'v', 'u', 'd'),
       E('bt', 'alpha', 'u', 'a'),
@@ -96,7 +123,6 @@ function newtonBT(h = 1e-3, grad = 'grad_central', alpha0 = 1, rho = 0.5) {
   return {
     nodes: [
       src(),
-      N('f', 0, 0, {}, 'f'),
       N(grad, 0, 0, { h }, 'g'),
       N('hess_fd', 0, 0, { h }, 'H'),
       N('mat_inv', 0, 0, {}, 'inv'),
@@ -106,7 +132,6 @@ function newtonBT(h = 1e-3, grad = 'grad_central', alpha0 = 1, rho = 0.5) {
       sink(),
     ],
     edges: [
-      E('src', 'x', 'f', 'x'),
       E('src', 'x', 'g', 'x'),
       E('src', 'x', 'H', 'x'),
       E('H', 'H', 'inv', 'M'),
@@ -114,7 +139,6 @@ function newtonBT(h = 1e-3, grad = 'grad_central', alpha0 = 1, rho = 0.5) {
       E('g', 'g', 'mv', 'v'),
       E('src', 'x', 'bt', 'x'),
       E('mv', 'y', 'bt', 'd'),
-      E('f', 'f', 'bt', 'f0'),
       E('src', 'x', 'u', 'x'),
       E('mv', 'y', 'u', 'd'),
       E('bt', 'alpha', 'u', 'a'),
@@ -128,7 +152,6 @@ function bfgsBT(h = 1e-4, grad = 'grad_fwd', alpha0 = 1, rho = 0.5) {
   return {
     nodes: [
       src(),
-      N('f', 0, 0, {}, 'f'),
       N(grad, 0, 0, { h }, 'g'),
       N('bfgs', 0, 0, {}, 'bfgs'),
       N('backtrack', 0, 0, { alpha0, rho }, 'bt'),
@@ -136,16 +159,36 @@ function bfgsBT(h = 1e-4, grad = 'grad_fwd', alpha0 = 1, rho = 0.5) {
       sink(),
     ],
     edges: [
-      E('src', 'x', 'f', 'x'),
       E('src', 'x', 'g', 'x'),
       E('src', 'x', 'bfgs', 'x'),
       E('g', 'g', 'bfgs', 'g'),
       E('src', 'x', 'bt', 'x'),
       E('bfgs', 'd', 'bt', 'd'),
-      E('f', 'f', 'bt', 'f0'),
       E('src', 'x', 'u', 'x'),
       E('bfgs', 'd', 'u', 'd'),
       E('bt', 'alpha', 'u', 'a'),
+      E('u', 'xnew', 'sink', 'x'),
+    ],
+  };
+}
+
+function adaptive(opt, alpha = 1, h = 1e-3, grad = 'grad_central') {
+  id = 0;
+  return {
+    nodes: [
+      src(),
+      N(grad, 0, 0, { h }, 'g'),
+      N(opt, 0, 0, {}, 'o'),
+      N('step_const', 0, 0, { alpha }, 's'),
+      N('update', 0, 0, { sign: 1 }, 'u'),
+      sink(),
+    ],
+    edges: [
+      E('src', 'x', 'g', 'x'),
+      E('g', 'g', 'o', 'g'),
+      E('o', 'd', 'u', 'd'),
+      E('s', 'alpha', 'u', 'a'),
+      E('src', 'x', 'u', 'x'),
       E('u', 'xnew', 'sink', 'x'),
     ],
   };
@@ -173,6 +216,7 @@ const add = (levelId, graph, label) => rows.push(run(levelId, graph, label));
 // Chapter 1
 for (const d of [0.5, 0.35, 0.25]) add('l1', compass(d), `compass δ₀=${d}`);
 for (const d of [0.5, 0.35, 0.25, 0.15]) add('l2', compass(d), `compass δ₀=${d}`);
+for (const d of [0.1, 0.25, 0.5, 1]) add('l2r', randomSearch(d), `random δ=${d}`);
 
 // Chapter 2
 add('l3', gdFixed(0.1), 'GD α=0.1');
@@ -184,8 +228,23 @@ add('l4', gdFixed(0.1, 1e-4, 'grad_central'), 'GD fixed α=0.1');
 add('l4', gdBT(), 'GD + backtrack');
 add('l5', gdBT(), 'GD + backtrack');
 for (const b of [0.8, 0.9, 0.93, 0.95]) add('l5', momentumBT(b), `momentum β=${b}`);
+add('v1', gdFixed(0.1, 1e-4, 'grad_central'), 'GD central α=0.1');
+add('v1', adaptive('nesterov', 0.1, 1e-4), 'Nesterov α=0.1');
+add('v1', adaptive('cg', 0.05, 1e-4), 'CG α=0.05');
+add('v1', adaptive('cg', 0.1, 1e-4), 'CG α=0.1');
 
-// Chapter 3
+// Chapter 3 — Adaptive
+add('a1', gdFixed(0.04, 1e-3, 'grad_central'), 'GD central α=0.04');
+add('a1', adaptive('adagrad', 1), 'AdaGrad α=1');
+add('a1', adaptive('adagrad', 2), 'AdaGrad α=2');
+add('a1', adaptive('rmsprop', 0.5), 'RMSProp α=0.5');
+add('a1', adaptive('adam', 0.7), 'Adam α=0.7');
+add('a2', gdFixed(0.02, 1e-3, 'grad_central'), 'GD central α=0.02');
+add('a2', adaptive('adagrad', 0.1), 'AdaGrad α=0.1');
+add('a2', adaptive('rmsprop', 0.2), 'RMSProp α=0.2');
+add('a2', adaptive('adam', 0.1), 'Adam α=0.1');
+
+// Chapter 4 — Second Order
 add('l6', gdBT(1e-4), 'GD + backtrack');
 add('l6', newtonBT(1e-3), 'Newton FD');
 add('l7', gdBT(1e-4), 'GD + backtrack');
@@ -197,6 +256,36 @@ add('l8', bfgsBT(1e-4, 'grad_fwd'), 'BFGS forward');
 add('l8', bfgsBT(1e-4, 'grad_analytic'), 'BFGS analytic a0=1');
 add('l8', bfgsBT(1e-4, 'grad_analytic', 1.5), 'BFGS analytic a0=1.5');
 add('l8', newtonBT(1e-3, 'grad_analytic'), 'Newton analytic-grad');
+add('l9', newtonBT(1e-3, 'grad_analytic'), 'Newton FD Hessian');
+add('l9', newtonExact(1), 'Newton exact Hessian');
+add('l10', starterGraph(LEVEL_BY_ID.l10), 'trust starter');
+
+function newtonExact(alpha = 1, grad = 'grad_analytic') {
+  id = 0;
+  return {
+    nodes: [
+      src(),
+      N(grad, 0, 0, {}, 'g'),
+      N('eval_hess', 0, 0, {}, 'H'),
+      N('mat_inv', 0, 0, {}, 'inv'),
+      N('mat_vec', 0, 0, {}, 'mv'),
+      N('step_const', 0, 0, { alpha }, 's'),
+      N('update', 0, 0, { sign: 1 }, 'u'),
+      sink(),
+    ],
+    edges: [
+      E('src', 'x', 'g', 'x'),
+      E('src', 'x', 'H', 'x'),
+      E('H', 'H', 'inv', 'M'),
+      E('inv', 'Minv', 'mv', 'M'),
+      E('g', 'g', 'mv', 'v'),
+      E('mv', 'y', 'u', 'd'),
+      E('s', 'alpha', 'u', 'a'),
+      E('src', 'x', 'u', 'x'),
+      E('u', 'xnew', 'sink', 'x'),
+    ],
+  };
+}
 
 const pad = (s, n) => String(s).padEnd(n);
 console.log('');
