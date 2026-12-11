@@ -979,14 +979,42 @@ button {
 .pal-library {
   padding-top: 2px;
 }
-.pal-group h5 {
+.pal-group h5,
+.pal-group-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
   margin: 9px 0 4px;
+  padding: 0;
+  border: 0;
+  background: none;
   font-family: var(--mono);
   font-size: 7.5px;
   font-weight: 500;
   letter-spacing: 0.16em;
   text-transform: uppercase;
   color: var(--dim);
+  text-align: left;
+}
+.pal-group-head {
+  cursor: pointer;
+}
+.pal-group-head:hover,
+.pal-group-head.open {
+  color: var(--text);
+}
+.pal-group-caret {
+  font-size: 8px;
+  color: var(--dim);
+}
+.pal-group-head:hover .pal-group-caret,
+.pal-group-head.open .pal-group-caret {
+  color: var(--text);
+}
+.pal-group-body {
+  padding-top: 1px;
 }
 .pal-item {
   width: 100%;

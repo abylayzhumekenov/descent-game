@@ -55,6 +55,12 @@ export const SANDBOX_ESSENTIALS = [
   'grad_central',
   'backtrack',
   'step_decay',
+  // Stochastic search is core to the Workshop, so the random sources are
+  // visible in the Essentials tier rather than buried in the Library.
+  'rand_vec',
+  'randn_vec',
+  'num_rand',
+  'num_randn',
 ];
 
 // Everything the player can ever place. Internal helpers, managed state nodes

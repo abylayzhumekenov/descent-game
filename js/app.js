@@ -601,6 +601,27 @@ function renderPalette() {
     count += 1;
   };
 
+  const makeGroup = (label, ids, { isCustom = false, open = false } = {}) => {
+    const group = h('div', 'pal-group');
+    const head = h('button', 'pal-group-head');
+    head.type = 'button';
+    const caret = h('span', 'pal-group-caret', open ? '▾' : '▸');
+    head.append(h('span', 'pal-group-name', label), caret);
+    const body = h('div', 'pal-group-body');
+    body.hidden = !open;
+    head.addEventListener('click', () => {
+      body.hidden = !body.hidden;
+      head.classList.toggle('open', !body.hidden);
+      caret.textContent = body.hidden ? '▸' : '▾';
+    });
+    for (const id of ids) {
+      const def = getBlockDef(id);
+      if (def) addPaletteItem(body, id, def, isCustom);
+    }
+    group.append(head, body);
+    return group;
+  };
+
   const essential = new Set(level.blocks);
   host.append(h('div', 'pal-tier', 'Essentials'));
   for (const cat of CATEGORY_ORDER) {
@@ -609,13 +630,7 @@ function renderPalette() {
       return def && !def.special && !def.internal && def.cat === cat;
     });
     if (!ids.length) continue;
-    const group = h('div', 'pal-group');
-    group.append(h('h5', '', cat));
-    for (const id of ids) {
-      const def = getBlockDef(id);
-      if (def) addPaletteItem(group, id, def, false);
-    }
-    host.append(group);
+    host.append(makeGroup(cat, ids, { open: true }));
   }
 
   const sandbox = isWorkshopLevel(level);
@@ -632,31 +647,16 @@ function renderPalette() {
         return def && !def.special && !def.internal && def.cat === cat;
       });
       if (!ids.length) continue;
-      const group = h('div', 'pal-group');
-      group.append(h('h5', '', cat));
-      for (const id of ids) addPaletteItem(group, id, getBlockDef(id), false);
-      libraryGroups.push(group);
+      libraryGroups.push(makeGroup(cat, ids, { open: true }));
     }
     if (level.allowCustom !== false) {
       const customs = allCustomBlocks();
       if (customs.length) {
-        const group = h('div', 'pal-group');
-        group.append(h('h5', '', 'Custom'));
-        for (const def of customs) {
-          const bdef = getBlockDef(def.id);
-          if (bdef) addPaletteItem(group, def.id, bdef, true);
-        }
-        libraryGroups.push(group);
+        libraryGroups.push(makeGroup('Custom', customs.map((d) => d.id), { isCustom: true, open: true }));
       }
     }
     if (recipes.length) {
-      const group = h('div', 'pal-group');
-      group.append(h('h5', '', 'Recipes'));
-      for (const recipe of recipes) {
-        const bdef = getBlockDef(recipe.blockId);
-        if (bdef) addPaletteItem(group, recipe.blockId, bdef, false);
-      }
-      libraryGroups.push(group);
+      libraryGroups.push(makeGroup('Recipes', recipes.map((r) => r.blockId), { open: true }));
     }
     if (libraryGroups.length) {
       const library = h('div', 'pal-library');
@@ -672,29 +672,7 @@ function renderPalette() {
     }
   } else {
     const moreIds = EXTRA_PRIMITIVES.filter((id) => !essential.has(id) && getBlockDef(id));
-    if (moreIds.length) {
-      const groups = [];
-      for (const cat of CATEGORY_ORDER) {
-        const ids = moreIds.filter((id) => getBlockDef(id)?.cat === cat);
-        if (!ids.length) continue;
-        const group = h('div', 'pal-group');
-        group.append(h('h5', '', cat));
-        for (const id of ids) addPaletteItem(group, id, getBlockDef(id), false);
-        groups.push(group);
-      }
-      if (groups.length) {
-        const more = h('div', 'pal-library');
-        more.hidden = true;
-        const toggle = h('button', 'pal-more-toggle', '▸ More primitives');
-        toggle.type = 'button';
-        toggle.addEventListener('click', () => {
-          more.hidden = !more.hidden;
-          toggle.textContent = `${more.hidden ? '▸' : '▾'} More primitives`;
-        });
-        more.append(...groups);
-        host.append(toggle, more);
-      }
-    }
+    if (moreIds.length) host.append(makeGroup('More primitives', moreIds));
   }
 
   const legend = h('div', 'pal-legend');
