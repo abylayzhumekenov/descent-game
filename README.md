@@ -152,22 +152,28 @@ outer products, and memory-free state channels.
 | # | Map | Tool it teaches |
 |---|-----|-----------------|
 | 1 | First Probe | probe, compare, accept |
-| 2 | Axis Probe | coordinate search along e₁/e₂ |
-| 3 | Random Probe | random search and step tuning |
-| 4 | Probe Scale | a decaying probe schedule |
-| 5 | First Gradient | forward finite differences |
-| 6 | Central Difference | removing forward-difference bias |
-| 7 | Line Search | backtracking step control |
-| 8 | Curved Valley | momentum |
-| 9 | Variant Valley | Nesterov and conjugate gradient |
-| 10 | Anisotropic Bowl | per-coordinate scaling; AdaGrad, RMSProp, Adam |
-| 11 | Rippled Bowl | smoothed per-coordinate moments |
-| 12 | Narrow Corridor | Newton step (FD Hessian) |
-| 13 | Damped Newton | Hessian damping for indefinite curvature |
-| 14 | Rosenbrock | BFGS quasi-Newton |
-| 15 | The Tight Budget | exact analytic gradients |
-| 16 | Exact Curvature | exact Hessian sensor |
-| 17 | Trust Radius | trust-region step: radius, model ratio, rank-1 damping |
+| 2 | Both Signs | a direction has a sign |
+| 3 | Other Axis | choosing the basis axis |
+| 4 | Both Axes | coordinate search |
+| 5 | Step Size | probe magnitude |
+| 6 | Shrink on Failure | a decaying probe schedule |
+| 7 | Random Probe | random directions and scale |
+| 8 | Line Search | shrinking a step along a direction |
+| 9 | Pattern Search | axes plus a shrinking step |
+| 10 | Stochastic Acceptance | escaping a local basin with a temperature |
+| 11 | First Gradient | forward finite differences |
+| 12 | Central Difference | removing forward-difference bias |
+| 13 | Gradient Line Search | backtracking with a descent direction |
+| 14 | Curved Valley | momentum |
+| 15 | Variant Valley | Nesterov and conjugate gradient |
+| 16 | Anisotropic Bowl | per-coordinate scaling; AdaGrad, RMSProp, Adam |
+| 17 | Rippled Bowl | smoothed per-coordinate moments |
+| 18 | Narrow Corridor | Newton step (FD Hessian) |
+| 19 | Damped Newton | Hessian damping for indefinite curvature |
+| 20 | Rosenbrock | BFGS quasi-Newton |
+| 21 | The Tight Budget | exact analytic gradients |
+| 22 | Exact Curvature | exact Hessian sensor |
+| 23 | Trust Radius | trust-region step: radius, model ratio, rank-1 damping |
 
 The **Workshop** is free play and challenge maps. Each attempt re-instantiates
 the map with a fresh seed, so the optimum, rotation and start move. The maps

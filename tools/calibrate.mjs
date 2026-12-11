@@ -133,6 +133,40 @@ function randomDecay(delta0 = 0.4, gamma = 0.98) {
   };
 }
 
+
+function shrinkAxes(alpha0 = 0.5, gamma = 0.9, level = LEVEL_BY_ID.l2s) {
+  const g = starterGraph({ ...level, starterStep: alpha0 });
+  g.nodes = g.nodes.filter((n) => n.id !== 'hx' && n.id !== 'hy');
+  g.nodes.push({ id: 'decay', block: 'step_decay', x: 0, y: 0, params: { alpha0, gamma } });
+  g.nodes.push({ id: 'neg', block: 'num_neg', x: 0, y: 0, params: {} });
+  g.edges = g.edges.filter((e) => e.from !== 'hx' && e.from !== 'hy');
+  g.edges.push({ id: 'dh0', from: 'decay', fromPort: 'alpha', to: 'neg', toPort: 'a' });
+  g.edges.push({ id: 'dh1', from: 'neg', fromPort: 'v', to: 'bx', toPort: 'h' });
+  g.edges.push({ id: 'dh2', from: 'neg', fromPort: 'v', to: 'by', toPort: 'h' });
+  return g;
+}
+
+function lineSearchBT(alpha0 = 1, dirX = 1, dirY = 0) {
+  id = 0;
+  return {
+    nodes: [
+      src(),
+      N('vec_const', 0, 0, { x: dirX, y: dirY }, 'dir'),
+      N('backtrack', 0, 0, { alpha0, rho: 0.5, c: 1e-4 }, 'bt'),
+      N('update', 0, 0, { sign: 1 }, 'u'),
+      sink(),
+    ],
+    edges: [
+      E('src', 'x', 'bt', 'x'),
+      E('dir', 'v', 'bt', 'd'),
+      E('src', 'x', 'u', 'x'),
+      E('dir', 'v', 'u', 'd'),
+      E('bt', 'alpha', 'u', 'a'),
+      E('u', 'xnew', 'sink', 'x'),
+    ],
+  };
+}
+
 function gdBT(h = 1e-4, grad = 'grad_central', alpha0 = 1, rho = 0.5) {
   id = 0;
   return {
@@ -316,14 +350,25 @@ const add = (levelId, graph, label) => rows.push(run(levelId, graph, label));
 // Chapter 1
 add('l1', probeFixed(-0.5, 0), 'probe −e₁');
 add('l1', starterGraph(LEVEL_BY_ID.l1), 'starter (unwired)');
-add('l2', starterGraph(LEVEL_BY_ID.l2), 'starter (unwired)');
-add('l2', compass(0.2), 'axis sweep δ=0.2');
+add('l1b', probeFixed(-0.5, 0), 'flipped sign');
+add('l1b', starterGraph(LEVEL_BY_ID.l1b), 'starter (+δ)');
+add('l2a', starterGraph({ ...LEVEL_BY_ID.l2a, starterAxis: 1 }), 'axis y');
+add('l2a', starterGraph(LEVEL_BY_ID.l2a), 'starter (axis x)');
+add('l2b', starterGraph({ ...LEVEL_BY_ID.l2b, starterAcceptUnwired: false }), 'wired accept');
+add('l2b', starterGraph(LEVEL_BY_ID.l2b), 'starter (unwired)');
+add('l2t', starterGraph({ ...LEVEL_BY_ID.l2t, starterStep: 0.2 }), 'step 0.2');
+add('l2t', starterGraph(LEVEL_BY_ID.l2t), 'starter (step 0.8)');
+add('l2s', shrinkAxes(0.5, 0.9), 'decay 0.5/0.9');
+add('l2s', shrinkAxes(0.8, 0.85), 'decay 0.8/0.85');
+add('l2s', starterGraph(LEVEL_BY_ID.l2s), 'starter (fixed 0.5)');
 add('l2r', starterGraph(LEVEL_BY_ID.l2r), 'random δ=0.5 (starter)');
 for (const d of [0.1, 0.25, 0.5]) add('l2r', randomSearch(d), `random δ=${d}`);
-add('l2s', starterGraph(LEVEL_BY_ID.l2s), 'random δ=0.4 (starter)');
-add('l2s', randomDecay(1, 0.99), 'random decay α₀=1 γ=0.99');
-add('l2s', randomDecay(0.8, 0.998), 'random decay α₀=0.8 γ=0.998');
-add('l2s', compass(0.5), 'axis sweep δ=0.5');
+add('l2l', lineSearchBT(1), 'backtrack α₀=1');
+add('l2l', starterGraph(LEVEL_BY_ID.l2l), 'starter (fixed 3)');
+add('l2p', shrinkAxes(1.5, 0.9, LEVEL_BY_ID.l2p), 'axes + decay');
+add('l2p', starterGraph(LEVEL_BY_ID.l2p), 'starter (fixed 0.5)');
+add('l2x', starterGraph({ ...LEVEL_BY_ID.l2x, template: 'annealing', starterDelta: 1.5, starterTemp: 10, starterGamma: 0.99 }), 'SA σ=1.5 T=10');
+add('l2x', starterGraph(LEVEL_BY_ID.l2x), 'greedy δ=0.5');
 
 // Chapter 2
 add('l3', gdFixed(0.1), 'GD α=0.1');

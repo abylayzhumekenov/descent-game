@@ -113,7 +113,67 @@ function buildStarter(level) {
         e('cmpF', 'v', 'accX', 'c'),
         e('selX', 'v', 'accX', 'a'),
         e('src', 'x', 'accX', 'b'),
-        e('accX', 'v', 'sink', 'x'),
+        level.starterAcceptUnwired
+          ? e('src', 'x', 'sink', 'x')
+          : e('accX', 'v', 'sink', 'x'),
+      ],
+    };
+  }
+
+  if (level.template === 'probe_axis') {
+    const f = n('f', 220, 60, {}, 'f');
+    const h = n('num_const', 220, 160, { v: -(level.starterStep ?? 0.5) }, 'h');
+    const b = n('vec_basis', 420, 160, { axis: level.starterAxis ?? 0 }, 'b');
+    const add = n('vec_add', 620, 120, {}, 'add');
+    const probe = n('probe', 820, 120, {}, 'probe');
+    const cmp = n('num_cmp', 1020, 120, {}, 'cmp');
+    const sel = n('vec_select', 1220, 80, {}, 'sel');
+    return {
+      nodes: [
+        n('x_src', 20, 200, {}, 'src'),
+        f,
+        h,
+        b,
+        add,
+        probe,
+        cmp,
+        sel,
+        n('x_sink', 1440, 80, {}, 'sink'),
+      ],
+      edges: [
+        e('src', 'x', 'f', 'x'),
+        e('h', 'v', 'b', 'h'),
+        e('src', 'x', 'add', 'a'),
+        e('b', 'v', 'add', 'b'),
+        e('src', 'x', 'probe', 'x'),
+        e('b', 'v', 'probe', 'd'),
+        e('probe', 'f', 'cmp', 'a'),
+        e('f', 'f', 'cmp', 'b'),
+        e('cmp', 'v', 'sel', 'c'),
+        e('add', 'v', 'sel', 'a'),
+        e('src', 'x', 'sel', 'b'),
+        e('sel', 'v', 'sink', 'x'),
+      ],
+    };
+  }
+
+  if (level.template === 'line_search') {
+    const dir = n('vec_const', 220, 160, { x: level.starterDirX ?? 1, y: level.starterDirY ?? 0 }, 'dir');
+    const step = n('step_const', 440, 220, { alpha: level.starterAlpha ?? 3 }, 'step');
+    const update = n('update', 660, 140, { sign: 1 }, 'update');
+    return {
+      nodes: [
+        n('x_src', 20, 200, {}, 'src'),
+        dir,
+        step,
+        update,
+        n('x_sink', 900, 140, {}, 'sink'),
+      ],
+      edges: [
+        e('src', 'x', 'update', 'x'),
+        e('dir', 'v', 'update', 'd'),
+        e('step', 'alpha', 'update', 'a'),
+        e('update', 'xnew', 'sink', 'x'),
       ],
     };
   }

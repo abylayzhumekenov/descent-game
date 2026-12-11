@@ -127,7 +127,7 @@ try {
 
   // Unlock the campaign, then open a Workshop and verify the Workshop Library.
   const progress = Object.fromEntries(
-    ['l1', 'l2', 'l2r', 'l2s', 'l3', 'l3c', 'l4', 'l5', 'v1', 'a1', 'a2', 'l6', 'l6b', 'l7', 'l8', 'l9', 'l10'].map((id) => [
+    ['l1', 'l1b', 'l2a', 'l2b', 'l2t', 'l2s', 'l2r', 'l2l', 'l2p', 'l2x', 'l3', 'l3c', 'l4', 'l5', 'v1', 'a1', 'a2', 'l6', 'l6b', 'l7', 'l8', 'l9', 'l10'].map((id) => [
       id,
       { cleared: true, stars: 3, best: 1 },
     ]),
