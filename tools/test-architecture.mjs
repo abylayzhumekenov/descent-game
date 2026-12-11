@@ -4,6 +4,7 @@ import {
   LEVELS,
   LEVEL_BY_ID,
   BASE_BLOCKS,
+  EXTRA_PRIMITIVES,
   SANDBOX_ESSENTIALS,
   FULL_BLOCKS,
   starterGraph,
@@ -20,7 +21,7 @@ for (const [id, def] of Object.entries(BLOCKS)) {
   assert.equal(FULL_BLOCKS.includes(id), expected, `${id}: full-library membership`);
 }
 assert.equal(new Set(FULL_BLOCKS).size, FULL_BLOCKS.length, 'full library has duplicates');
-for (const id of [...BASE_BLOCKS, ...SANDBOX_ESSENTIALS]) {
+for (const id of [...BASE_BLOCKS, ...EXTRA_PRIMITIVES, ...SANDBOX_ESSENTIALS]) {
   assert.ok(BLOCKS[id], `${id}: palette block is missing from the registry`);
   assert.ok(FULL_BLOCKS.includes(id), `${id}: palette block is not in the full library`);
 }

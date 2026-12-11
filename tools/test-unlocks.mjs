@@ -15,6 +15,7 @@ assert.equal(isWorkshopLevel(f1), true);
 {
   const bare = availableBlockIds(l1);
   assert.ok(bare.has('probe'));
+  assert.ok(bare.has('vec_dot'), 'primitive extensions are reachable in campaign');
   assert.ok(!bare.has('compass'), 'Compass is a Workshop block, not a campaign default');
   assert.ok(!bare.has('adam'), 'campaign must not include undiscovered recipes');
   const withRecipe = availableBlockIds(l1, { recipes: ['adam'] });

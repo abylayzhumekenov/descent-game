@@ -2,7 +2,7 @@
 // headlessly: campaign levels are Essentials plus their own introduced blocks;
 // Workshop levels have a full Library plus custom blocks and discovered recipes.
 
-import { FULL_BLOCKS } from './palettes.js';
+import { EXTRA_PRIMITIVES, FULL_BLOCKS } from './palettes.js';
 
 export function isWorkshopLevel(level) {
   return !!level?.sandbox;
@@ -16,8 +16,9 @@ export function availableBlockIds(level, { recipes = [], custom = [] } = {}) {
     for (const id of custom) ids.add(id);
     for (const id of recipes) ids.add(id);
   } else {
-    // Campaign is Essentials plus the blocks the level itself introduces.
-    // Discovered recipes and custom blocks live in the Workshop.
+    // Campaign is the working grammar plus the blocks the level introduces.
+    // Primitive extensions stay reachable under the "More primitives" fold.
+    for (const id of EXTRA_PRIMITIVES) ids.add(id);
     for (const id of level.blocks || []) ids.add(id);
   }
   return ids;

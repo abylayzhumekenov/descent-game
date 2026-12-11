@@ -3,5 +3,5 @@
 // (chapter/level data). Import from here.
 
 export { CHAPTERS, LEVELS, LEVEL_BY_ID, levelIndex } from './curriculum.js';
-export { BASE_BLOCKS, SANDBOX_ESSENTIALS, FULL_BLOCKS } from './palettes.js';
+export { BASE_BLOCKS, CORE_BLOCKS, EXTRA_PRIMITIVES, SANDBOX_ESSENTIALS, FULL_BLOCKS } from './palettes.js';
 export { starterGraph } from './starters.js';

@@ -1,13 +1,14 @@
-// Palette policy. Tiers are content metadata; the full library is derived from
-// the block registry so a new non-internal block appears automatically.
+// Palette policy. The working grammar is always available; named sugar and
+// composites are introduced by levels. The Workshop library is derived from the
+// block registry so a new non-internal block appears automatically.
 
 import { BLOCKS } from './blocks.js';
 
-// The zero-order essentials every campaign level can rely on.
-export const BASE_BLOCKS = [
+// The minimal working grammar for probe / compare / accept / move. These are
+// always available in campaign levels.
+export const CORE_BLOCKS = [
   'f',
   'probe',
-  'iter_num',
   'num_const',
   'num_add',
   'num_sub',
@@ -22,21 +23,33 @@ export const BASE_BLOCKS = [
   'vec_add',
   'vec_sub',
   'vec_scale',
-  'vec_axpy',
-  'vec_dot',
-  'vec_norm',
-  'vec_normalize',
   'vec_select',
   'vec_from',
   'vec_component',
-  'vec_basis',
   'step_const',
   'update',
 ];
 
-// The default zero-order palette for Workshop levels.
+// Primitive extensions that are always reachable, but do not clutter the
+// intro palette. They are shown under a foldable "More primitives" section.
+export const EXTRA_PRIMITIVES = [
+  'iter_num',
+  'num_sqrt',
+  'num_abs',
+  'num_exp',
+  'vec_axpy',
+  'vec_dot',
+  'vec_norm',
+  'vec_normalize',
+];
+
+// Backwards-compatible name: campaign levels used to spread BASE_BLOCKS.
+export const BASE_BLOCKS = CORE_BLOCKS;
+
+// The default palette for Workshop levels. The rest is the Library.
 export const SANDBOX_ESSENTIALS = [
-  ...BASE_BLOCKS,
+  ...CORE_BLOCKS,
+  ...EXTRA_PRIMITIVES,
   'compass',
   'grad_fwd',
   'grad_central',

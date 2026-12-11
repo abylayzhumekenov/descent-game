@@ -47,8 +47,9 @@ a concrete recipe.
 
 ## Modes
 
-- **Campaign** — a guided ascent through the dependency graph. Essentials plus
-  the blocks each level introduces. A clear is the reward; stars are not a gate.
+- **Campaign** — a guided ascent through the dependency graph. A small working
+  grammar is always available; named sugar is introduced by levels, with extra
+  primitives under a fold. A clear is the reward; stars are not a gate.
 - **Workshop** — free play on every map with the full library, custom blocks and
   discovered recipes. Workshop maps re-seed on each attempt, so the optimum,
   rotation and start move. Levels are always open and keep a personal best.

@@ -211,11 +211,12 @@ otherwise each output passes through a matching fallback input. The selected
 graph becomes the then body; internal channels become branch state. This is a
 lazy `if` — the body is not evaluated when the condition is false.
 
-Campaign levels use **Essentials + discovered recipes**. Workshop levels use a
-small Essentials tier plus a foldable **Library** containing the
-full toolbox, custom blocks, and recipes. Nothing is sent anywhere. Progress,
-per-level solvers, recipes, and the custom block library are all local to the
-browser. Clearing site data loses them.
+Campaign levels use a small working grammar plus the blocks each level
+introduces; extra primitives sit under a foldable **More primitives** section.
+Workshop levels use an Essentials tier plus a foldable **Library** containing
+the full toolbox, custom blocks, and recipes. Nothing is sent anywhere.
+Progress, per-level solvers, recipes, and the custom block library are all
+local to the browser. Clearing site data loses them.
 
 ## Project layout
 

@@ -1,6 +1,6 @@
 // Application shell: level select, play screen, palette, playback, scoring.
 
-import { LEVELS, LEVEL_BY_ID, CHAPTERS, FULL_BLOCKS, starterGraph } from './levels.js';
+import { LEVELS, LEVEL_BY_ID, CHAPTERS, FULL_BLOCKS, EXTRA_PRIMITIVES, starterGraph } from './levels.js';
 import { levelUnlocked, starsFor, showsStars, modeOf } from './rules.js';
 import { instantiateLevel } from './variants.js';
 import { CATEGORY_ORDER } from './blocks.js';
@@ -658,6 +658,31 @@ function renderPalette() {
       });
       library.append(...libraryGroups);
       host.append(toggle, library);
+    }
+  } else {
+    const moreIds = EXTRA_PRIMITIVES.filter((id) => !essential.has(id) && getBlockDef(id));
+    if (moreIds.length) {
+      const groups = [];
+      for (const cat of CATEGORY_ORDER) {
+        const ids = moreIds.filter((id) => getBlockDef(id)?.cat === cat);
+        if (!ids.length) continue;
+        const group = h('div', 'pal-group');
+        group.append(h('h5', '', cat));
+        for (const id of ids) addPaletteItem(group, id, getBlockDef(id), false);
+        groups.push(group);
+      }
+      if (groups.length) {
+        const more = h('div', 'pal-library');
+        more.hidden = true;
+        const toggle = h('button', 'pal-more-toggle', '▸ More primitives');
+        toggle.type = 'button';
+        toggle.addEventListener('click', () => {
+          more.hidden = !more.hidden;
+          toggle.textContent = `${more.hidden ? '▸' : '▾'} More primitives`;
+        });
+        more.append(...groups);
+        host.append(toggle, more);
+      }
     }
   }
 

@@ -15,7 +15,7 @@ import {
   rastrigin,
   rosenbrock,
 } from './objectives.js';
-import { BASE_BLOCKS, SANDBOX_ESSENTIALS, FULL_BLOCKS } from './palettes.js';
+import { CORE_BLOCKS, SANDBOX_ESSENTIALS, FULL_BLOCKS } from './palettes.js';
 import { workshopLevel } from './variants.js';
 
 export const CHAPTERS = [
@@ -364,7 +364,7 @@ export const LEVELS = [
     template: 'probe_scaffold',
     starterDirX: -0.5,
     starterDirY: 0,
-    blocks: [...BASE_BLOCKS],
+    blocks: [...CORE_BLOCKS],
     newBlocks: ['probe', 'num_cmp', 'vec_select'],
     note: 'Only objective evaluations cost budget. Wires and arithmetic are free.',
   },
@@ -385,8 +385,8 @@ export const LEVELS = [
     template: 'probe_fixed',
     starterDirX: -0.5,
     starterDirY: 0,
-    blocks: [...BASE_BLOCKS],
-    newBlocks: ['vec_basis', 'vec_component', 'step_const', 'update'],
+    blocks: [...CORE_BLOCKS, 'vec_basis'],
+    newBlocks: ['vec_basis'],
     note: 'A full axis sweep costs about four probes per iteration. On a rotated ridge it zig-zags; that is the next lesson.',
   },
   {
@@ -405,7 +405,7 @@ export const LEVELS = [
     par: [300, 150, 110],
     template: 'random_search',
     starterDelta: 0.5,
-    blocks: [...BASE_BLOCKS, 'rand_vec', 'num_rand'],
+    blocks: [...CORE_BLOCKS, 'rand_vec', 'num_rand'],
     newBlocks: ['rand_vec', 'num_rand'],
     note: 'A random probe is just f(x + d). Compare with f(x), keep the better point, repeat.',
   },
@@ -425,7 +425,7 @@ export const LEVELS = [
     par: [300, 140, 100],
     template: 'random_search',
     starterDelta: 0.4,
-    blocks: [...BASE_BLOCKS, 'rand_vec', 'num_rand', 'step_decay'],
+    blocks: [...CORE_BLOCKS, 'rand_vec', 'num_rand', 'step_decay'],
     newBlocks: ['step_decay'],
     note: 'A decaying scale is a schedule over the probe, not a derivative. It is the derivative-free cousin of a line search.',
   },
@@ -444,7 +444,7 @@ export const LEVELS = [
     maxIters: 300,
     par: [120, 45, 12],
     template: 'gd',
-    blocks: [...BASE_BLOCKS, 'grad_fwd'],
+    blocks: [...CORE_BLOCKS, 'grad_fwd'],
     newBlocks: ['grad_fwd'],
     note: 'The gradient node shares f(x) with any other node in the same iteration.',
   },
@@ -465,7 +465,7 @@ export const LEVELS = [
     template: 'gd_bt',
     starterGrad: 'grad_fwd',
     starterH: 1e-2,
-    blocks: [...BASE_BLOCKS, 'grad_fwd', 'grad_central', 'backtrack', 'step_decay'],
+    blocks: [...CORE_BLOCKS, 'grad_fwd', 'grad_central', 'backtrack', 'step_decay'],
     newBlocks: ['grad_central'],
     note: 'The forward starter stalls near 5e-4. The central stencil removes the bias and reaches the target.',
   },
@@ -486,7 +486,7 @@ export const LEVELS = [
     template: 'gd',
     starterGrad: 'grad_central',
     starterAlpha: 0.05,
-    blocks: [...BASE_BLOCKS, 'grad_fwd', 'grad_central', 'backtrack', 'step_decay'],
+    blocks: [...CORE_BLOCKS, 'grad_fwd', 'grad_central', 'backtrack', 'step_decay'],
     newBlocks: ['backtrack', 'step_decay'],
     note: 'A fixed step crawls. A line search spends evals to find a step that actually decreases f.',
   },
@@ -506,7 +506,7 @@ export const LEVELS = [
     par: [400, 280, 200],
     template: 'gd',
     starterAlpha: 0.1,
-    blocks: [...BASE_BLOCKS, 'grad_fwd', 'grad_central', 'backtrack', 'step_decay'],
+    blocks: [...CORE_BLOCKS, 'grad_fwd', 'grad_central', 'backtrack', 'step_decay'],
     newBlocks: [],
     note: 'State channels persist between iterations and cost nothing. Momentum is one vector channel, s·v and a + b.',
   },
@@ -526,7 +526,7 @@ export const LEVELS = [
     par: [400, 300, 240],
     template: 'gd',
     starterAlpha: 0.1,
-    blocks: [...BASE_BLOCKS, 'grad_fwd', 'grad_central', 'backtrack', 'step_decay'],
+    blocks: [...CORE_BLOCKS, 'grad_fwd', 'grad_central', 'backtrack', 'step_decay'],
     newBlocks: [],
     note: 'Nesterov looks ahead with g + βv. Conjugate gradient combines the gradient with the previous direction and restarts if it stops descending.',
   },
@@ -667,7 +667,7 @@ export const LEVELS = [
     template: 'gd',
     starterAlpha: 0.002,
     blocks: [
-      ...BASE_BLOCKS,
+      ...CORE_BLOCKS,
       'grad_fwd',
       'grad_central',
       'backtrack',
@@ -704,7 +704,7 @@ export const LEVELS = [
     par: [260, 40, 15],
     template: 'newton',
     blocks: [
-      ...BASE_BLOCKS,
+      ...CORE_BLOCKS,
       'grad_fwd',
       'grad_central',
       'grad_analytic',
@@ -746,7 +746,7 @@ export const LEVELS = [
     template: 'gd',
     starterAlpha: 0.001,
     blocks: [
-      ...BASE_BLOCKS,
+      ...CORE_BLOCKS,
       'grad_fwd',
       'grad_central',
       'backtrack',
@@ -785,7 +785,7 @@ export const LEVELS = [
     template: 'bfgs',
     starterAlpha: 1,
     blocks: [
-      ...BASE_BLOCKS,
+      ...CORE_BLOCKS,
       'grad_fwd',
       'grad_central',
       'grad_analytic',
@@ -825,7 +825,7 @@ export const LEVELS = [
     par: [200, 80, 45],
     template: 'newton',
     blocks: [
-      ...BASE_BLOCKS,
+      ...CORE_BLOCKS,
       'grad_fwd',
       'grad_central',
       'grad_analytic',
@@ -871,7 +871,7 @@ export const LEVELS = [
     starterEta: 0.1,
     starterCap: 8,
     blocks: [
-      ...BASE_BLOCKS,
+      ...CORE_BLOCKS,
       'grad_fwd',
       'grad_central',
       'grad_analytic',
