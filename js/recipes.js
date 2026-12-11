@@ -20,6 +20,8 @@ export const RECIPES = [
     blockId: 'momentum',
     name: 'Momentum',
     layer: 'Optimizer',
+    lesson:
+      'Reuse the previous direction as a velocity. The step keeps moving through flat and curved regions instead of restarting from the gradient each iteration.',
     variants: [{ beta: 0.8 }, { beta: 0.9 }, { beta: 0.95 }],
   },
   {
@@ -27,6 +29,8 @@ export const RECIPES = [
     blockId: 'nesterov',
     name: 'Nesterov momentum',
     layer: 'Optimizer',
+    lesson:
+      'Look ahead before measuring the gradient: g + βv. The correction reduces overshoot on curved valleys.',
     variants: [{ beta: 0.8 }, { beta: 0.9 }, { beta: 0.95 }],
   },
   {
@@ -34,6 +38,8 @@ export const RECIPES = [
     blockId: 'cg',
     name: 'Conjugate gradient',
     layer: 'Optimizer',
+    lesson:
+      'Combine the new gradient with the previous direction. A restart keeps the direction descending when curvature changes.',
     variants: [{}],
   },
   {
@@ -41,6 +47,8 @@ export const RECIPES = [
     blockId: 'adagrad',
     name: 'AdaGrad',
     layer: 'Optimizer',
+    lesson:
+      'Divide each coordinate by the square root of its accumulated squared gradient. Coordinates that have moved a lot take smaller steps.',
     variants: [{ eps: 1e-8 }],
   },
   {
@@ -48,6 +56,8 @@ export const RECIPES = [
     blockId: 'rmsprop',
     name: 'RMSProp',
     layer: 'Optimizer',
+    lesson:
+      'Replace the full accumulation with a decaying average of squared gradients, so old curvature is slowly forgotten.',
     variants: [
       { beta: 0.9, eps: 1e-8 },
       { beta: 0.8, eps: 1e-8 },
@@ -58,6 +68,8 @@ export const RECIPES = [
     blockId: 'adam',
     name: 'Adam',
     layer: 'Optimizer',
+    lesson:
+      'Combine momentum with a decaying second moment, then bias-correct both. It behaves like a normalized momentum step.',
     variants: [{ beta1: 0.9, beta2: 0.999, eps: 1e-8 }],
   },
   {
@@ -65,6 +77,8 @@ export const RECIPES = [
     blockId: 'backtrack',
     name: 'Backtracking line search',
     layer: 'Step',
+    lesson:
+      'Shrink the step until the trial improves. A line search trades evaluations for stability and adapts the step to the local slope.',
     inputSets: [
       [
         [1, 1],

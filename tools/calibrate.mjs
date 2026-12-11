@@ -38,6 +38,35 @@ function gdFixed(alpha = 0.3, h = 1e-3, grad = 'grad_fwd') {
   };
 }
 
+function probeFixed(dx, dy) {
+  id = 0;
+  return {
+    nodes: [
+      src(),
+      N('f', 0, 0, {}, 'f'),
+      N('vec_const', 0, 0, { x: dx, y: dy }, 'd'),
+      N('vec_add', 0, 0, {}, 'add'),
+      N('probe', 0, 0, {}, 'p'),
+      N('num_cmp', 0, 0, {}, 'cmp'),
+      N('vec_select', 0, 0, {}, 'sel'),
+      sink(),
+    ],
+    edges: [
+      E('src', 'x', 'f', 'x'),
+      E('src', 'x', 'add', 'a'),
+      E('d', 'v', 'add', 'b'),
+      E('src', 'x', 'p', 'x'),
+      E('d', 'v', 'p', 'd'),
+      E('p', 'f', 'cmp', 'a'),
+      E('f', 'f', 'cmp', 'b'),
+      E('cmp', 'v', 'sel', 'c'),
+      E('add', 'v', 'sel', 'a'),
+      E('src', 'x', 'sel', 'b'),
+      E('sel', 'v', 'sink', 'x'),
+    ],
+  };
+}
+
 function randomSearch(delta = 0.5) {
   id = 0;
   return {
@@ -57,6 +86,39 @@ function randomSearch(delta = 0.5) {
       E('src', 'x', 'f', 'x'),
       E('r', 'v', 'sc', 'v'),
       E('d', 'v', 'sc', 's'),
+      E('src', 'x', 'add', 'a'),
+      E('sc', 'v', 'add', 'b'),
+      E('src', 'x', 'p', 'x'),
+      E('sc', 'v', 'p', 'd'),
+      E('p', 'f', 'cmp', 'a'),
+      E('f', 'f', 'cmp', 'b'),
+      E('cmp', 'v', 'sel', 'c'),
+      E('add', 'v', 'sel', 'a'),
+      E('src', 'x', 'sel', 'b'),
+      E('sel', 'v', 'sink', 'x'),
+    ],
+  };
+}
+
+function randomDecay(delta0 = 0.4, gamma = 0.98) {
+  id = 0;
+  return {
+    nodes: [
+      src(),
+      N('f', 0, 0, {}, 'f'),
+      N('rand_vec', 0, 0, {}, 'r'),
+      N('step_decay', 0, 0, { alpha0: delta0, gamma }, 'd'),
+      N('vec_scale', 0, 0, {}, 'sc'),
+      N('vec_add', 0, 0, {}, 'add'),
+      N('probe', 0, 0, {}, 'p'),
+      N('num_cmp', 0, 0, {}, 'cmp'),
+      N('vec_select', 0, 0, {}, 'sel'),
+      sink(),
+    ],
+    edges: [
+      E('src', 'x', 'f', 'x'),
+      E('r', 'v', 'sc', 'v'),
+      E('d', 'alpha', 'sc', 's'),
       E('src', 'x', 'add', 'a'),
       E('sc', 'v', 'add', 'b'),
       E('src', 'x', 'p', 'x'),
@@ -147,6 +209,44 @@ function newtonBT(h = 1e-3, grad = 'grad_central', alpha0 = 1, rho = 0.5) {
   };
 }
 
+function newtonShift(shift = 2, h = 1e-4, grad = 'grad_central') {
+  id = 0;
+  const nodes = [
+    src(),
+    N(grad, 0, 0, { h }, 'g'),
+    N('hess_fd', 0, 0, { h }, 'H'),
+    N('mat_eye', 0, 0, {}, 'I'),
+    N('num_const', 0, 0, { v: shift }, 'sh'),
+    N('mat_scale', 0, 0, {}, 'sc'),
+    N('mat_add', 0, 0, {}, 'Hs'),
+    N('mat_inv', 0, 0, {}, 'inv'),
+    N('mat_vec', 0, 0, {}, 'mv'),
+    N('backtrack', 0, 0, { alpha0: 1, rho: 0.5 }, 'bt'),
+    N('update', 0, 0, { sign: 1 }, 'u'),
+    sink(),
+  ];
+  return {
+    nodes,
+    edges: [
+      E('src', 'x', 'g', 'x'),
+      E('src', 'x', 'H', 'x'),
+      E('I', 'M', 'sc', 'M'),
+      E('sh', 'v', 'sc', 's'),
+      E('H', 'H', 'Hs', 'A'),
+      E('sc', 'M', 'Hs', 'B'),
+      E('Hs', 'M', 'inv', 'M'),
+      E('inv', 'Minv', 'mv', 'M'),
+      E('g', 'g', 'mv', 'v'),
+      E('src', 'x', 'bt', 'x'),
+      E('mv', 'y', 'bt', 'd'),
+      E('src', 'x', 'u', 'x'),
+      E('mv', 'y', 'u', 'd'),
+      E('bt', 'alpha', 'u', 'a'),
+      E('u', 'xnew', 'sink', 'x'),
+    ],
+  };
+}
+
 function bfgsBT(h = 1e-4, grad = 'grad_fwd', alpha0 = 1, rho = 0.5) {
   id = 0;
   return {
@@ -214,15 +314,24 @@ const rows = [];
 const add = (levelId, graph, label) => rows.push(run(levelId, graph, label));
 
 // Chapter 1
-for (const d of [0.5, 0.35, 0.25]) add('l1', compass(d), `compass δ₀=${d}`);
-for (const d of [0.5, 0.35, 0.25, 0.15]) add('l2', compass(d), `compass δ₀=${d}`);
-for (const d of [0.1, 0.25, 0.5, 1]) add('l2r', randomSearch(d), `random δ=${d}`);
+add('l1', probeFixed(-0.5, 0), 'probe −e₁');
+add('l1', starterGraph(LEVEL_BY_ID.l1), 'starter (unwired)');
+add('l2', starterGraph(LEVEL_BY_ID.l2), 'starter (x only)');
+add('l2', compass(0.5), 'axis sweep δ=0.5');
+add('l2r', starterGraph(LEVEL_BY_ID.l2r), 'random δ=0.5 (starter)');
+for (const d of [0.1, 0.25, 0.5]) add('l2r', randomSearch(d), `random δ=${d}`);
+add('l2s', starterGraph(LEVEL_BY_ID.l2s), 'random δ=0.4 (starter)');
+add('l2s', randomDecay(1, 0.99), 'random decay α₀=1 γ=0.99');
+add('l2s', randomDecay(0.8, 0.998), 'random decay α₀=0.8 γ=0.998');
+add('l2s', compass(0.5), 'axis sweep δ=0.5');
 
 // Chapter 2
 add('l3', gdFixed(0.1), 'GD α=0.1');
 add('l3', gdFixed(0.3), 'GD α=0.3');
 add('l3', gdFixed(0.6), 'GD α=0.6');
 add('l3', gdFixed(1.0), 'GD α=1.0');
+add('l3c', gdBT(1e-2, 'grad_fwd'), 'forward h=1e-2');
+add('l3c', gdBT(1e-4, 'grad_central'), 'central h=1e-4');
 add('l4', gdFixed(0.05, 1e-4, 'grad_central'), 'GD fixed α=0.05');
 add('l4', gdFixed(0.1, 1e-4, 'grad_central'), 'GD fixed α=0.1');
 add('l4', gdBT(), 'GD + backtrack');
@@ -247,6 +356,8 @@ add('a2', adaptive('adam', 0.1), 'Adam α=0.1');
 // Chapter 4 — Second Order
 add('l6', gdBT(1e-4), 'GD + backtrack');
 add('l6', newtonBT(1e-3), 'Newton FD');
+add('l6b', newtonBT(1e-4), 'Newton undamped');
+add('l6b', newtonShift(2), 'Newton + 2I');
 add('l7', gdBT(1e-4), 'GD + backtrack');
 add('l7', bfgsBT(1e-4, 'grad_central'), 'BFGS central');
 add('l7', bfgsBT(1e-4, 'grad_fwd'), 'BFGS forward h=1e-4');

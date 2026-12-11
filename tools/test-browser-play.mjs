@@ -111,23 +111,23 @@ try {
 
   await new Promise((r) => setTimeout(r, 1200));
   const mapText = await evaluate('document.body.innerText');
-  assert.ok(mapText.includes('Gentle Bowl'), 'map select did not render');
+  assert.ok(mapText.includes('First Probe'), 'map select did not render');
   assert.ok(mapText.includes('Anisotropic Bowl'), 'adaptive map missing from select');
 
   await evaluate("document.querySelector('.level-card:not(.locked)').click()");
   await new Promise((r) => setTimeout(r, 1000));
   const playText = await evaluate('document.body.innerText');
-  assert.ok(playText.includes('Gentle Bowl'), 'play screen missing level title');
+  assert.ok(playText.includes('First Probe'), 'play screen missing level title');
   assert.ok(playText.includes('EVALUATIONS'), 'play screen missing budget');
   assert.ok(playText.includes('Essentials'), 'campaign palette missing Essentials');
   const hasLibraryToggle = await evaluate("!!document.querySelector('.pal-tier-toggle')");
-  assert.equal(hasLibraryToggle, false, 'campaign palette should not show the Sandbox Library');
+  assert.equal(hasLibraryToggle, false, 'campaign palette should not show the Workshop Library');
   const loopHidden = await evaluate("document.querySelector('.loop-btn')?.classList.contains('hidden')");
   assert.equal(loopHidden, true, 'campaign should not offer loop authoring');
 
-  // Unlock the campaign, then open a Field Test and verify the Sandbox Library.
+  // Unlock the campaign, then open a Workshop and verify the Workshop Library.
   const progress = Object.fromEntries(
-    ['l1', 'l2', 'l2r', 'l3', 'l4', 'l5', 'v1', 'a1', 'a2', 'l6', 'l7', 'l8', 'l9', 'l10'].map((id) => [
+    ['l1', 'l2', 'l2r', 'l2s', 'l3', 'l3c', 'l4', 'l5', 'v1', 'a1', 'a2', 'l6', 'l6b', 'l7', 'l8', 'l9', 'l10'].map((id) => [
       id,
       { cleared: true, stars: 3, best: 1 },
     ]),
@@ -138,42 +138,42 @@ try {
   );
   await new Promise((r) => setTimeout(r, 1500));
 
-  // Discovered recipes are available in campaign levels.
+  // Discovered recipes are Workshop-only.
   await evaluate(
     "[...document.querySelectorAll('.level-card')].find((c) => c.textContent.includes('Curved Valley'))?.click()",
   );
   await new Promise((r) => setTimeout(r, 1000));
-  const discoveredGroup = await evaluate(
-    "[...document.querySelectorAll('.pal-group h5')].some((h) => h.textContent === 'Discovered')",
-  );
-  const momentumItem = await evaluate(
+  const campaignRecipes = await evaluate(
     "[...document.querySelectorAll('.pal-name')].some((n) => n.textContent.includes('Momentum'))",
   );
   const campaignLibrary = await evaluate("!!document.querySelector('.pal-tier-toggle')");
-  assert.equal(discoveredGroup, true, 'campaign palette missing the Discovered group');
-  assert.equal(momentumItem, true, 'discovered Momentum is not in the campaign palette');
-  assert.equal(campaignLibrary, false, 'campaign palette should not show the Sandbox Library');
+  assert.equal(campaignRecipes, false, 'campaign must not expose discovered recipes');
+  assert.equal(campaignLibrary, false, 'campaign palette should not show the Workshop Library');
 
-  // Now open a Field Test and verify the Sandbox Library.
+  // Now open a Workshop and verify the Workshop Library.
   await evaluate('location.reload()');
   await new Promise((r) => setTimeout(r, 1500));
   await evaluate(
-    "[...document.querySelectorAll('.level-card')].find((c) => c.textContent.includes('Saddle'))?.click()",
+    "[...document.querySelectorAll('.level-card')].find((c) => c.textContent.includes('Born Rough'))?.click()",
   );
   await new Promise((r) => setTimeout(r, 1000));
   const sandboxText = await evaluate('document.body.innerText');
-  assert.ok(sandboxText.includes('Saddle'), 'sandbox level did not open');
-  assert.ok(sandboxText.includes('SANDBOX'), 'sandbox level is not labelled');
+  assert.ok(sandboxText.includes('Born Rough'), 'workshop level did not open');
+  assert.ok(sandboxText.includes('WORKSHOP'), 'workshop level is not labelled');
   const sandboxTier = await evaluate("document.querySelector('.pal-tier')?.textContent");
   assert.equal(sandboxTier, 'Essentials', 'sandbox palette missing Essentials');
   const sandboxLibrary = await evaluate("!!document.querySelector('.pal-tier-toggle')");
   assert.equal(sandboxLibrary, true, 'sandbox palette should show the Library');
+  const workshopRecipe = await evaluate(
+    "[...document.querySelectorAll('.pal-name')].some((n) => n.textContent.includes('Momentum'))",
+  );
+  assert.equal(workshopRecipe, true, 'discovered Momentum should be in the Workshop Library');
   const loopVisible = await evaluate("!!document.querySelector('.loop-btn:not(.hidden)')");
   assert.equal(loopVisible, true, 'sandbox should offer loop authoring');
 
   console.log('  ok  headless Chrome opens a campaign level and renders the palette');
-  console.log('  ok  campaign palette shows discovered recipes');
-  console.log('  ok  headless Chrome opens a Field Test and renders the Sandbox Library\n');
+  console.log('  ok  campaign palette hides discovered recipes');
+  console.log('  ok  headless Chrome opens a Workshop and renders the Workshop Library\n');
 } finally {
   if (send) {
     try {

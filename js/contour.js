@@ -211,7 +211,7 @@ function renderFieldCanvas(level, N) {
 
 export function getFieldCanvas(level, size = FIELD_N) {
   const N = size;
-  const key = `${level.id}:${N}:${level.bounds.x.join(',')}:${level.bounds.y.join(',')}`;
+  const key = `${level.id}:${level.instanceSeed ?? level.previewSeed ?? 0}:${N}:${level.bounds.x.join(',')}:${level.bounds.y.join(',')}`;
   if (cache.has(key)) return cache.get(key);
   const canvas = renderFieldCanvas(level, N);
   cache.set(key, canvas);

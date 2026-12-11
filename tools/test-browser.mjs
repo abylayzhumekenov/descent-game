@@ -86,7 +86,7 @@ try {
     });
   });
   assert.equal(code, 0, stderr || 'Chrome failed');
-  for (const text of ['Gentle Bowl', 'Tilted Ridge', 'Anisotropic Bowl', 'How to play', 'Field Tests']) {
+  for (const text of ['First Probe', 'Axis Probe', 'Anisotropic Bowl', 'How to play', 'Workshop']) {
     assert.ok(stdout.includes(text), `rendered page is missing "${text}"`);
   }
   console.log('  ok  headless Chrome renders the map select\n');

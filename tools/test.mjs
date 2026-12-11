@@ -166,7 +166,7 @@ test('newBlocks are part of the level palette', () => {
   }
 });
 
-test('campaign levels are Essentials-only and Field Tests are sandbox', () => {
+test('campaign levels are Essentials-only and Workshop levels use the full library', () => {
   for (const level of LEVELS) {
     const sandbox = !!level.sandbox;
     assert.equal(sandbox, level.chapter === 5, `${level.id}: sandbox flag`);

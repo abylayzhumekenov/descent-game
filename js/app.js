@@ -1,10 +1,12 @@
 // Application shell: level select, play screen, palette, playback, scoring.
 
 import { LEVELS, LEVEL_BY_ID, CHAPTERS, FULL_BLOCKS, starterGraph } from './levels.js';
+import { levelUnlocked, starsFor, showsStars, modeOf } from './rules.js';
+import { instantiateLevel } from './variants.js';
 import { CATEGORY_ORDER } from './blocks.js';
 import { getBlockDef, allCustomBlocks, initCustomBlocks, removeCustomBlock, loopSelectionInfo } from './custom.js';
 import { RECIPES, detectRecipe } from './recipes.js';
-import { isSandboxLevel, availableBlockIds } from './unlocks.js';
+import { isWorkshopLevel, availableBlockIds } from './unlocks.js';
 import { Engine, validateGraph } from './engine.js';
 import { ContourMap, renderThumbnail } from './contour.js';
 import { GraphEditor } from './editor.js';
@@ -24,6 +26,7 @@ import {
 
 const state = {
   levelId: null,
+  level: null,
   progress: {},
   engine: null,
   editor: null,
@@ -56,11 +59,8 @@ function levelIndexOf(id) {
   return LEVELS.findIndex((l) => l.id === id);
 }
 
-function isUnlocked(i) {
-  if (i <= 0) return true;
-  const prev = LEVELS[i - 1];
-  const cur = LEVELS[i];
-  return !!state.progress[prev?.id]?.cleared || !!state.progress[cur?.id]?.cleared;
+function currentLevel() {
+  return state.level || LEVEL_BY_ID[state.levelId];
 }
 
 function unlockedRecipes() {
@@ -102,12 +102,6 @@ function toast(message, actionLabel, onAction) {
     el.classList.add('toast-out');
     setTimeout(() => el.remove(), 300);
   }, 5000);
-}
-
-function starsFor(level, evals) {
-  if (evals <= level.par[2]) return 3;
-  if (evals <= level.par[1]) return 2;
-  return 1;
 }
 
 function starRow(n, cls = '') {
@@ -180,6 +174,7 @@ function render() {
 
 function renderLevels(root) {
   state.levelId = null;
+  state.level = null;
   state.engine = null;
   state.editor = null;
   state.map = null;
@@ -256,7 +251,7 @@ function renderLevels(root) {
 
 function levelCard(level, thumbJobs) {
   const idx = levelIndexOf(level.id);
-  const unlocked = isUnlocked(idx);
+  const unlocked = levelUnlocked(idx, LEVELS, state.progress);
   const saved = state.progress[level.id];
   const card = h('button', `level-card${unlocked ? '' : ' locked'}`);
   card.type = 'button';
@@ -268,7 +263,10 @@ function levelCard(level, thumbJobs) {
   canvas.className = 'card-canvas';
   map.append(canvas);
   map.append(h('span', 'card-index', String(idx + 1).padStart(2, '0')));
-  if (saved?.cleared) map.append(starRow(saved.stars, 'small'));
+  if (saved?.cleared) {
+    if (showsStars(level)) map.append(starRow(saved.stars, 'small'));
+    else map.append(h('span', 'card-cleared', '✓ cleared'));
+  }
   if (!unlocked) {
     const lock = h('div', 'card-lock');
     lock.append(h('span', 'lock-icon', '⌁'), h('span', '', 'clear the previous map'));
@@ -293,6 +291,9 @@ function levelCard(level, thumbJobs) {
 
 function startLevel(id) {
   if (state.levelId && state.editor) flushSolverSave();
+  const base = LEVEL_BY_ID[id];
+  const seed = modeOf(base) === 'workshop' ? (Math.random() * 0xffffffff) >>> 0 : (base.seed ?? 0xc0ffee);
+  state.level = instantiateLevel(base, seed);
   state.levelId = id;
   state.engine = null;
   state.playback = 0;
@@ -307,7 +308,7 @@ function startLevel(id) {
 }
 
 function renderPlay(root) {
-  const level = LEVEL_BY_ID[state.levelId];
+  const level = currentLevel();
   const chapter = CHAPTERS.find((c) => c.id === level.chapter);
   const page = h('div', 'page play-page');
 
@@ -319,6 +320,7 @@ function renderPlay(root) {
     flushSolverSave();
     state.animToken++;
     state.levelId = null;
+    state.level = null;
     render();
   });
 
@@ -327,14 +329,18 @@ function renderPlay(root) {
     h(
       'span',
       'chapter-tag',
-      `CH ${level.chapter} · ${chapter.title.toUpperCase()}${level.sandbox ? ' · SANDBOX' : ''}`,
+      `CH ${level.chapter} · ${chapter.title.toUpperCase()}${modeOf(level) === 'workshop' ? ' · WORKSHOP' : ''}`,
     ),
     h('h1', '', level.name),
   );
 
   const topStars = h('div', 'play-stars');
-  const savedStars = state.progress[level.id]?.stars || 0;
-  topStars.append(starRow(savedStars, 'top'));
+  const savedMeta = state.progress[level.id];
+  if (savedMeta?.cleared && !showsStars(level)) {
+    topStars.append(h('span', 'stars top on', '✓ cleared'));
+  } else {
+    topStars.append(starRow(savedMeta?.stars || 0, 'top'));
+  }
 
   const budget = h('div', 'budget');
   const budgetTop = h('div', 'budget-top');
@@ -359,11 +365,16 @@ function renderPlay(root) {
   resetBtn.type = 'button';
   resetBtn.title = 'Reset run';
   resetBtn.addEventListener('click', () => resetRun());
+  const rerollBtn = h('button', 'btn icon', '⤨');
+  rerollBtn.type = 'button';
+  rerollBtn.title = 'New random map (Workshop)';
+  rerollBtn.addEventListener('click', () => startLevel(state.levelId));
+  if (!isWorkshopLevel(currentLevel())) rerollBtn.classList.add('hidden');
   const helpBtn = h('button', 'btn icon', '?');
   helpBtn.type = 'button';
   helpBtn.title = 'How to play';
   helpBtn.addEventListener('click', () => openHelp());
-  actions.append(runBtn, stepBtn, resetBtn, helpBtn);
+  actions.append(runBtn, stepBtn, resetBtn, rerollBtn, helpBtn);
 
   head.append(back, title, topStars, budget, actions);
 
@@ -408,7 +419,7 @@ function renderPlay(root) {
   if (level.allowCustom === false) groupBtn.classList.add('hidden');
   const loopBtn = h('button', 'btn ghost group-btn loop-btn', '⟳ loop');
   loopBtn.type = 'button';
-  loopBtn.title = 'Create a loop block from the selected body (Sandbox)';
+  loopBtn.title = 'Create a loop block from the selected body (Workshop)';
   loopBtn.addEventListener('click', () => {
     const ids = state.editor?.getSelection() || [];
     if (ids.length < 2) {
@@ -429,7 +440,7 @@ function renderPlay(root) {
   if (!level.sandbox || level.allowCustom === false) loopBtn.classList.add('hidden');
   const ifBtn = h('button', 'btn ghost group-btn branch-btn', '⑂ if');
   ifBtn.type = 'button';
-  ifBtn.title = 'Create a conditional block from the selected body (Sandbox)';
+  ifBtn.title = 'Create a conditional block from the selected body (Workshop)';
   ifBtn.addEventListener('click', () => {
     const ids = state.editor?.getSelection() || [];
     if (ids.length < 2) {
@@ -518,7 +529,7 @@ function renderPlay(root) {
   state.restoredSaved = !!saved;
   state.editor.setGraph(state.graph);
 
-  if (!isSandboxLevel(level)) {
+  if (!isWorkshopLevel(level)) {
     const available = currentAvailableBlocks(level);
     const offModel = state.graph.nodes.some((n) => {
       const def = getBlockDef(n.block);
@@ -526,7 +537,7 @@ function renderPlay(root) {
     });
     if (offModel) {
       toast(
-        'This saved solver uses Sandbox blocks. Reset it for the Essentials-only challenge.',
+        'This saved solver uses Workshop blocks. Reset it for the Essentials-only challenge.',
         'Reset',
         resetSolver,
       );
@@ -549,7 +560,7 @@ function renderPlay(root) {
 /* ------------------------------------------------------------------ */
 
 function renderPalette() {
-  const level = LEVEL_BY_ID[state.levelId];
+  const level = currentLevel();
   const host = state.dom.palette;
   if (!host) return;
   host.textContent = '';
@@ -596,7 +607,7 @@ function renderPalette() {
     host.append(group);
   }
 
-  const sandbox = isSandboxLevel(level);
+  const sandbox = isWorkshopLevel(level);
   const available = currentAvailableBlocks(level);
   const recipeBlocks = new Set(unlockedRecipes().map((r) => r.blockId));
   const recipes = unlockedRecipes().filter((r) => !essential.has(r.blockId));
@@ -648,14 +659,6 @@ function renderPalette() {
       library.append(...libraryGroups);
       host.append(toggle, library);
     }
-  } else if (recipes.length) {
-    const group = h('div', 'pal-group');
-    group.append(h('h5', '', 'Discovered'));
-    for (const recipe of recipes) {
-      const bdef = getBlockDef(recipe.blockId);
-      if (bdef) addPaletteItem(group, recipe.blockId, bdef, false);
-    }
-    host.append(group);
   }
 
   const legend = h('div', 'pal-legend');
@@ -675,7 +678,7 @@ function renderPalette() {
 }
 
 function updateAvailableBlocks() {
-  const level = LEVEL_BY_ID[state.levelId];
+  const level = currentLevel();
   if (!level || !state.editor) return;
   state.editor.setAvailableBlocks([...currentAvailableBlocks(level)]);
 }
@@ -716,7 +719,7 @@ function removeCustomBlockFlow(id) {
 
 function openGroupDialog() {
   closeHelp();
-  const sandbox = isSandboxLevel(LEVEL_BY_ID[state.levelId]);
+  const sandbox = isWorkshopLevel(currentLevel());
   const root = document.getElementById('modal-root');
   const overlay = h('div', 'modal-overlay');
   const modal = h('div', 'modal channel-modal');
@@ -724,7 +727,7 @@ function openGroupDialog() {
   const head = h('div', 'modal-head');
   head.append(
     h('span', 'kicker', 'COMPOSE'),
-    h('h2', '', sandbox ? 'Group into a custom block' : 'Group / discover a recipe'),
+    h('h2', '', sandbox ? 'Group into a custom block' : 'Group / discover a lesson'),
   );
   const close = h('button', 'btn icon', '×');
   close.type = 'button';
@@ -738,7 +741,7 @@ function openGroupDialog() {
       'channel-help',
       sandbox
         ? 'The selected blocks become one reusable block. Inputs come from wires entering the selection; outputs go to wires leaving it. Internal state channels stay inside the block and are scoped per copy.'
-        : 'Campaign levels use Essentials plus discovered recipes. This custom block is saved for Sandbox/Field Tests; if it matches a known recipe, that recipe is added to your campaign pool.',
+        : 'The selected body is saved as a custom block for the Workshop. If it behaves like a known method, a short lesson explains it. Discovered methods are usable in the Workshop, not in this campaign level.',
     ),
   );
 
@@ -760,7 +763,7 @@ function openGroupDialog() {
   const cancel = h('button', 'btn', 'Cancel');
   cancel.type = 'button';
   cancel.addEventListener('click', () => closeHelp());
-  const add = h('button', 'btn primary', sandbox ? 'Create block' : 'Save & discover');
+  const add = h('button', 'btn primary', sandbox ? 'Create block' : 'Save to Workshop');
   add.type = 'button';
   actions.append(cancel, add);
   body.append(nameRow, descRow, error, actions);
@@ -781,16 +784,10 @@ function openGroupDialog() {
     closeHelp();
     renderPalette();
     updateAvailableBlocks();
-    if (fresh) {
-      const where = isSandboxLevel(LEVEL_BY_ID[state.levelId]) ? 'added to Library' : 'added to your campaign recipes';
-      toast(`Recipe discovered: ${recipe.name} — ${where}`, 'Undo', () => {
-        delete state.progress.recipes[recipe.id];
-        saveProgress(state.progress);
-        renderPalette();
-        updateAvailableBlocks();
-      });
-    } else if (!recipe && !sandbox) {
-      toast('Custom block saved to the Sandbox library');
+    if (recipe) {
+      openRecipeLesson(recipe, { fresh, workshop: sandbox });
+    } else {
+      toast(sandbox ? 'Custom block created' : 'Custom block saved to the Workshop library');
     }
   });
 
@@ -801,6 +798,51 @@ function openGroupDialog() {
   });
   root.append(overlay);
   setTimeout(() => nameInput.focus(), 30);
+}
+
+function openRecipeLesson(recipe, { fresh = false, workshop = false } = {}) {
+  closeHelp();
+  const root = document.getElementById('modal-root');
+  const overlay = h('div', 'modal-overlay');
+  const modal = h('div', 'modal channel-modal');
+
+  const head = h('div', 'modal-head');
+  head.append(h('span', 'kicker', fresh ? 'METHOD RECOGNISED' : 'METHOD'), h('h2', '', recipe.name));
+  const close = h('button', 'btn icon', '×');
+  close.type = 'button';
+  close.addEventListener('click', () => closeHelp());
+  head.append(close);
+
+  const body = h('div', 'modal-body');
+  body.append(h('p', 'channel-help', recipe.lesson || 'A recognised numerical method.'));
+  body.append(
+    h(
+      'p',
+      'channel-help',
+      workshop
+        ? fresh
+          ? 'It is now available in the Workshop Library.'
+          : 'It is available in the Workshop Library.'
+        : 'This method is available in the Workshop, not in the current campaign level. The lesson is the point here.',
+    ),
+  );
+  if (fresh && !workshop) {
+    body.append(h('p', 'channel-help', 'The Workshop copy has been recorded.'));
+  }
+
+  const actions = h('div', 'modal-actions');
+  const done = h('button', 'btn primary', 'Got it');
+  done.type = 'button';
+  done.addEventListener('click', () => closeHelp());
+  actions.append(done);
+  body.append(actions);
+
+  modal.append(head, body);
+  overlay.append(modal);
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeHelp();
+  });
+  root.append(overlay);
 }
 
 function openLoopDialog() {
@@ -821,7 +863,7 @@ function openLoopDialog() {
     h(
       'p',
       'channel-help',
-      'The selected blocks become the loop body. Wire one Loop stop block to the condition that should end the loop; its value is used as done. The body’s internal channels become loop state and the block is available in the Sandbox.',
+      'The selected blocks become the loop body. Wire one Loop stop block to the condition that should end the loop; its value is used as done. The body’s internal channels become loop state and the block is available in the Workshop.',
     ),
   );
 
@@ -877,15 +919,10 @@ function openLoopDialog() {
     closeHelp();
     renderPalette();
     updateAvailableBlocks();
-    if (fresh) {
-      toast(`Recipe discovered: ${recipe.name} — added to Library`, 'Undo', () => {
-        delete state.progress.recipes[recipe.id];
-        saveProgress(state.progress);
-        renderPalette();
-        updateAvailableBlocks();
-      });
+    if (recipe) {
+      openRecipeLesson(recipe, { fresh, workshop: true });
     } else {
-      toast('Loop block created for the Sandbox');
+      toast('Loop block created for the Workshop');
     }
   });
 
@@ -916,7 +953,7 @@ function openBranchDialog() {
     h(
       'p',
       'channel-help',
-      'The selected blocks become the then body. The block gains a cond input: a positive value runs the body, otherwise each output passes through its fallback input. Internal channels become branch state. The block is available in the Sandbox.',
+      'The selected blocks become the then body. The block gains a cond input: a positive value runs the body, otherwise each output passes through its fallback input. Internal channels become branch state. The block is available in the Workshop.',
     ),
   );
 
@@ -956,7 +993,7 @@ function openBranchDialog() {
     closeHelp();
     renderPalette();
     updateAvailableBlocks();
-    toast('Conditional block created for the Sandbox');
+    toast('Conditional block created for the Workshop');
   });
 
   modal.append(head, body);
@@ -1395,7 +1432,7 @@ function showInspector(id) {
 }
 
 function resetSolver() {
-  const level = LEVEL_BY_ID[state.levelId];
+  const level = currentLevel();
   if (!level || !state.editor) return;
   const saved = hasSolver(level.id);
   if ((state.dirty || saved) && !confirm('Reset the solver to the starter graph? Your edits will be lost.')) return;
@@ -1443,7 +1480,7 @@ function flushSolverSave() {
 }
 
 function resetRun() {
-  const level = LEVEL_BY_ID[state.levelId];
+  const level = currentLevel();
   if (!state.editor) return;
   state.animToken++;
   state.animating = false;
@@ -1460,7 +1497,7 @@ function resetRun() {
 
 function runAllAnimated() {
   if (state.animating) return;
-  const level = LEVEL_BY_ID[state.levelId];
+  const level = currentLevel();
   const problems = validateGraph(state.editor.getGraph());
   if (problems.length) {
     updateGraphStatus();
@@ -1511,7 +1548,7 @@ function stepOnce() {
 }
 
 function syncPlayback() {
-  const level = LEVEL_BY_ID[state.levelId];
+  const level = currentLevel();
   if (!level || !state.engine || !state.map) return;
   const steps = state.engine.steps;
   const count = Math.max(0, Math.min(state.playback, steps.length));
@@ -1542,11 +1579,15 @@ function syncPlayback() {
 }
 
 function updateTopStars() {
-  const level = LEVEL_BY_ID[state.levelId];
+  const level = currentLevel();
   if (!level || !state.dom.topStars) return;
   const saved = state.progress[level.id];
   state.dom.topStars.textContent = '';
-  state.dom.topStars.append(starRow(saved?.stars || 0, 'top'));
+  if (saved?.cleared && !showsStars(level)) {
+    state.dom.topStars.append(h('span', 'stars top on', '✓ cleared'));
+  } else {
+    state.dom.topStars.append(starRow(saved?.stars || 0, 'top'));
+  }
 }
 
 function updateGraphStatus() {
@@ -1583,7 +1624,7 @@ function hideResult() {
 
 function showResult() {
   if (state.resultShown || state.resultDismissed) return;
-  const level = LEVEL_BY_ID[state.levelId];
+  const level = currentLevel();
   const engine = state.engine;
   if (!engine || !engine.done) return;
   const r = engine.result();
@@ -1591,7 +1632,7 @@ function showResult() {
 
   let earned = 0;
   if (r.reached) {
-    earned = starsFor(level, r.evals);
+    earned = showsStars(level) ? starsFor(level, r.evals) : 0;
     const prev = state.progress[level.id] || { cleared: false, stars: 0, best: Infinity };
     state.progress[level.id] = {
       cleared: true,
@@ -1608,20 +1649,17 @@ function showResult() {
   const kicker = h('span', 'result-kicker', r.reached ? 'MAP CLEARED' : 'RUN ENDED');
   card.append(kicker, h('h2', '', r.reached ? 'Target reached.' : failureTitle(r)));
 
-  if (r.reached) {
+  if (r.reached && showsStars(level)) {
     const stars = h('div', 'result-stars');
     stars.append(starRow(earned, 'large'));
     const note = h('span', 'result-star-note');
-    const parText = level.sandbox
-      ? 'sandbox personal best'
-      : earned === 3
-        ? 'under par'
-        : earned === 2
-          ? 'good efficiency'
-          : 'within budget';
+    const parText =
+      earned === 3 ? 'under par' : earned === 2 ? 'good efficiency' : 'within budget';
     note.textContent = parText;
     stars.append(note);
     card.append(stars);
+  } else if (r.reached) {
+    card.append(h('p', 'result-star-note', 'Cleared — the next map is open.'));
   }
 
   const stats = h('div', 'result-stats');
@@ -1658,7 +1696,7 @@ function showResult() {
 
   const idx = levelIndexOf(level.id);
   const next = LEVELS[idx + 1];
-  if (next && (r.reached || isUnlocked(idx + 1))) {
+  if (next && (r.reached || levelUnlocked(idx + 1, LEVELS, state.progress))) {
     const nextBtn = h('button', 'btn primary', 'Next map →');
     nextBtn.type = 'button';
     nextBtn.addEventListener('click', () => startLevel(next.id));
@@ -1669,6 +1707,7 @@ function showResult() {
     done.addEventListener('click', () => {
       flushSolverSave();
       state.levelId = null;
+      state.level = null;
       render();
     });
     actions.append(done);
@@ -1731,8 +1770,8 @@ function openHelp() {
     ['03', 'Spend evaluations', 'Only blocks that query the objective cost budget. Arithmetic, memory, and wiring are free. The budget bar counts every unique f(x) evaluation.'],
     ['04', 'Beat the par', 'Clear the target to earn a star. Use fewer evaluations for two or three. Each map starts from its own scaffold; making it work, or making it cheaper, is the game.'],
     ['05', 'Inspect and decompose', 'Select any block to read its ports and parameters. State is explicit: a channel has a source that reads last iteration’s value and a sink that writes the next. Composite blocks — Momentum, BFGS, the gradient and Hessian stencils, the decaying step — can be decomposed into the primitive graph; the template the engine runs is the graph you see.'],
-    ['06', 'Keep and reuse', 'Your solver autosaves per level. Shift-click several blocks and press ⊞ group to save them as a custom block for the Sandbox. In campaign levels, grouping also discovers named recipes. In the Sandbox, place one Loop stop block in a body and press ⟳ loop to author a loop block; select a body and press ⑂ if to author a conditional block. Ctrl/Cmd+Z undoes, Ctrl/Cmd+Shift+Z redoes, and Ctrl/Cmd+D duplicates the selected block.'],
-    ['07', 'Discover recipes', 'Group a body that behaves like a named method — Momentum, Nesterov, CG, AdaGrad, RMSProp, Adam, Backtracking — and the recipe is added to your campaign pool. Campaign levels use Essentials + discovered recipes; Field Tests are the Sandbox with a foldable full Library.'],
+    ['06', 'Keep and reuse', 'Your solver autosaves per level. Shift-click several blocks and press ⊞ group to save them as a custom block for the Workshop. In campaign levels, grouping also discovers named recipes. In the Workshop, place one Loop stop block in a body and press ⟳ loop to author a loop block; select a body and press ⑂ if to author a conditional block. Ctrl/Cmd+Z undoes, Ctrl/Cmd+Shift+Z redoes, and Ctrl/Cmd+D duplicates the selected block.'],
+    ['07', 'Discover recipes', 'Group a body that behaves like a named method — Momentum, Nesterov, CG, AdaGrad, RMSProp, Adam, Backtracking — and the recipe is added to your campaign pool. Campaign levels use Essentials + discovered recipes; Workshop levels are free play with a foldable full Library.'],
   ];
   for (const [n, title, text] of steps) {
     const row = h('div', 'modal-step');

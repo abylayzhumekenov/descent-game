@@ -13,6 +13,8 @@ trade-offs: a cheap compass step versus a 3-eval finite-difference gradient, a
 
 **Play online:** <https://abylayzhumekenov.github.io/descent-game/>
 
+For the layer model, modes and scope, see [VISION.md](VISION.md).
+
 ## Run it
 
 No installs, no dependencies, no virtualenv.
@@ -22,8 +24,14 @@ python3 run.py
 ```
 
 This serves the folder on `http://127.0.0.1:8000/` and opens your browser. If
-port 8000 is busy it picks the next free one. You can also use any static file
-server:
+port 8000 is busy it picks the next free one. Add `--lan` to bind all
+interfaces and print the address for a phone on the same network:
+
+```bash
+python3 run.py --lan
+```
+
+You can also use any static file server:
 
 ```bash
 python3 -m http.server 8000
@@ -51,7 +59,7 @@ Then open <http://127.0.0.1:8000/>.
   for every input, output, and parameter.
 - **Reuse your work.** Solvers autosave per level in `localStorage`. Shift-click
   several blocks and press **⊞ group** to save them as a custom block for the
-  Sandbox; in campaign levels, grouping also discovers named recipes. Undo/redo
+  Workshop; in campaign levels, grouping also discovers named recipes. Undo/redo
   and duplicate are in the graph toolbar and keyboard.
 
 ## State channels and reimplementable blocks
@@ -143,59 +151,68 @@ outer products, and memory-free state channels.
 
 | # | Map | Tool it teaches |
 |---|-----|-----------------|
-| 1 | Gentle Bowl | probe, compare, move (0th order) |
-| 2 | Tilted Ridge | why axis-aligned search zig-zags |
-| 3 | Blind Search | random search and step tuning |
-| 4 | First Gradient | forward finite differences |
-| 5 | Rotated Valley | backtracking line search |
-| 6 | Curved Valley | momentum |
-| 7 | Variant Valley | Nesterov and conjugate gradient |
-| 8 | Anisotropic Bowl | per-coordinate scaling; AdaGrad, RMSProp, Adam |
-| 9 | Rippled Bowl | smoothed per-coordinate moments |
-| 10 | Narrow Corridor | Newton step (FD Hessian) |
-| 11 | Rosenbrock | BFGS quasi-Newton |
-| 12 | The Tight Budget | exact analytic gradients |
-| 13 | Exact Curvature | exact Hessian sensor |
-| 14 | Trust Radius | trust-region step: radius, model ratio, rank-1 damping |
+| 1 | First Probe | probe, compare, accept |
+| 2 | Axis Probe | coordinate search along e₁/e₂ |
+| 3 | Random Probe | random search and step tuning |
+| 4 | Probe Scale | a decaying probe schedule |
+| 5 | First Gradient | forward finite differences |
+| 6 | Central Difference | removing forward-difference bias |
+| 7 | Line Search | backtracking step control |
+| 8 | Curved Valley | momentum |
+| 9 | Variant Valley | Nesterov and conjugate gradient |
+| 10 | Anisotropic Bowl | per-coordinate scaling; AdaGrad, RMSProp, Adam |
+| 11 | Rippled Bowl | smoothed per-coordinate moments |
+| 12 | Narrow Corridor | Newton step (FD Hessian) |
+| 13 | Damped Newton | Hessian damping for indefinite curvature |
+| 14 | Rosenbrock | BFGS quasi-Newton |
+| 15 | The Tight Budget | exact analytic gradients |
+| 16 | Exact Curvature | exact Hessian sensor |
+| 17 | Trust Radius | trust-region step: radius, model ratio, rank-1 damping |
 
-The **Field Tests** chapter is optional and hint-free: Saddle, Rough Bowl,
-Nonsmooth V, Needle, Rosenbrock Unplugged, and Rastrigin. The full toolbox is
-available; diagnosis is the puzzle.
+The **Workshop** is free play and challenge maps. Each attempt re-instantiates
+the map with a fresh seed, so the optimum, rotation and start move. The maps
+stress different obstacles: rough exteriors around smooth basins, plateaus,
+vanishing gradients, cliffs, local minima, noisy bowls, spiral valleys,
+training-loss shoulders, saddles, ill-conditioned troughs and PDE-like mode
+fields. The full toolbox and custom blocks are available; diagnosis is the
+puzzle. Workshop levels are always open and keep a personal best. Use **⤨** in
+the play header to reroll a Workshop map.
 
-Levels unlock linearly. Stars, per-level solvers, discovered recipes, and the
-custom block library are stored in `localStorage`.
+Campaign levels unlock linearly. Stars are a Workshop efficiency badge, not a
+campaign gate. Per-level solvers, discovered recipes, and the custom block
+library are stored in `localStorage`.
 
 ## Custom blocks and local persistence
 
 Shift-click two or more blocks and press **⊞ group**. The selection becomes one
 custom block with derived boundary ports. Its internal state channels are scoped
 per instance, so two copies keep independent momentum/BFGS state. Custom blocks
-are available in the **Sandbox** (Field Tests), not in campaign levels; they are
-stored in `localStorage` and appear under **Library** in the Sandbox palette.
+are available in the **Workshop**, not in campaign levels; they are
+stored in `localStorage` and appear under **Library** in the Workshop palette.
 Use the × on a custom palette item to remove it (referenced blocks are
 protected).
 
 Grouping also acts as recipe discovery. If the selected graph behaves like a
-known named method on a hidden sandbox test — Momentum, Nesterov, conjugate
+known named method on a hidden recognition test — Momentum, Nesterov, conjugate
 gradient, AdaGrad, RMSProp, Adam or Backtracking — the recipe is added to your
 campaign pool. Recognition is behavioural, not structural: a different wiring
 that computes the same updates counts.
 
-The Sandbox can also author **loop blocks**. Place one `Loop stop` block in the
+The Workshop can also author **loop blocks**. Place one `Loop stop` block in the
 body, wire the stop condition into it, select the body, and press **⟳ loop**.
 The selection becomes a loop block: internal channels become loop state, the
 stop value becomes `done`, and the remaining boundary values become ports. A
 loop body that behaves like Backtracking unlocks that recipe. **View body**
 inspects it read-only; **Unpack body** restores the body for editing.
 
-The Sandbox can also author **conditional blocks**. Select a body and press
+The Workshop can also author **conditional blocks**. Select a body and press
 **⑂ if**. The block gains a `cond` input: when it is positive the body runs,
 otherwise each output passes through a matching fallback input. The selected
 graph becomes the then body; internal channels become branch state. This is a
 lazy `if` — the body is not evaluated when the condition is false.
 
-Campaign levels use **Essentials + discovered recipes**. Field Tests are the
-**Sandbox**: a small Essentials tier plus a foldable **Library** containing the
+Campaign levels use **Essentials + discovered recipes**. Workshop levels use a
+small Essentials tier plus a foldable **Library** containing the
 full toolbox, custom blocks, and recipes. Nothing is sent anywhere. Progress,
 per-level solvers, recipes, and the custom block library are all local to the
 browser. Clearing site data loses them.
@@ -213,11 +230,16 @@ js/engine.js          oracle ledger, DAG execution, iteration driver
 js/custom.js          custom compound/loop blocks: grouping, authoring, registry
 js/composite.js       composite templates: bindings, channels, instantiation
 js/recipes.js         behavioural recipe recognition for discovery/unlocks
-js/unlocks.js         campaign Essentials vs Sandbox Library rules
+js/rules.js           pure modes, availability and scoring rules
+js/unlocks.js         campaign Essentials vs Workshop Library rules
 js/storage.js         localStorage: progress, solvers, custom library
 js/blocks.js          block registry (the actual algorithm pieces)
 js/decompose.js       instantiate composite templates as editable graphs
-js/levels.js          the map objectives, chapters and starter graphs
+js/objectives.js      pure objective functions (f, grad, hess)
+js/palettes.js        tool tiers; the full library is derived from blocks
+js/starters.js        starter graph builders
+js/curriculum.js      chapter and level data
+js/levels.js          public facade for level data
 js/math.js            tiny 2D linear algebra
 run.py                stdlib static server + browser opener
 tools/                headless tests and solver calibration
@@ -235,14 +257,15 @@ node tools/test-control.mjs    # loop/if control flow and the backtrack definiti
 node tools/test-optimizers.mjs # elementwise sugar and optimizer directions
 node tools/test-random.mjs     # uniform/normal random sources and vector sugar
 node tools/test-recipes.mjs    # behavioural recipe recognition
-node tools/test-unlocks.mjs    # campaign vs sandbox tool availability
+node tools/test-unlocks.mjs    # campaign vs Workshop tool availability
+node tools/test-architecture.mjs # layer seams, derived palettes, data-only content
 node tools/test-control-authoring.mjs # author and run loop/conditional blocks
 node tools/test-app.mjs        # UI module/import smoke test
 node tools/test-browser.mjs    # optional headless-Chrome map-select smoke test
-node tools/test-browser-play.mjs # optional campaign + sandbox play-screen smoke test
+node tools/test-browser-play.mjs # optional campaign + Workshop play-screen smoke test
 node tools/test-custom.mjs     # group primitives into custom blocks and run them
 node tools/calibrate.mjs       # starter + reference solver calibration
-node tools/calibrate-field.mjs # Field Tests calibration
+node tools/calibrate-field.mjs # Workshop calibration
 ```
 
 To add a level, append an entry to `js/levels.js` with an `objective`

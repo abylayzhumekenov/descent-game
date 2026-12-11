@@ -1,5 +1,6 @@
-// Calibrate the Field Tests chapter.
-import { LEVEL_BY_ID, starterGraph } from '../js/levels.js';
+// Calibrate the Workshop chapter. Each Workshop level is a deterministic
+// preview of its variant; play re-instantiates it with a fresh seed.
+import { LEVELS, LEVEL_BY_ID, starterGraph } from '../js/levels.js';
 import { Engine } from '../js/engine.js';
 
 let id = 0;
@@ -7,11 +8,11 @@ const N = (block, params = {}, sid) => ({ id: sid || `n${id++}`, block, x: 0, y:
 const E = (f, fp, t, tp) => ({ id: `e${id++}`, from: f, fromPort: fp, to: t, toPort: tp });
 const base = () => [N('x_src', {}, 'src'), N('x_sink', {}, 'sink')];
 
-function gdBT(h = 1e-4, grad = 'grad_central') {
+function gdBT(h = 1e-4, grad = 'grad_central', alpha0 = 1) {
   id = 0;
   const nodes = base();
   const edges = [];
-  nodes.push(N(grad, { h }, 'g'), N('backtrack', { alpha0: 1, rho: 0.5 }, 'bt'), N('update', { sign: 1 }, 'u'));
+  nodes.push(N(grad, { h }, 'g'), N('backtrack', { alpha0, rho: 0.5 }, 'bt'), N('update', { sign: 1 }, 'u'));
   edges.push(
     E('src', 'x', 'g', 'x'),
     E('src', 'x', 'bt', 'x'),
@@ -46,47 +47,6 @@ function momentumBT(beta = 0.9, h = 1e-4, grad = 'grad_central') {
     E('u', 'xnew', 'sink', 'x'),
   );
   return { nodes, edges };
-}
-
-function randomSearch(delta = 1) {
-  id = 0;
-  return {
-    nodes: [
-      N('x_src', {}, 'src'),
-      N('f', {}, 'f'),
-      N('rand_vec', {}, 'r'),
-      N('num_const', { v: delta }, 'd'),
-      N('vec_scale', {}, 'sc'),
-      N('vec_add', {}, 'add'),
-      N('probe', {}, 'p'),
-      N('num_cmp', {}, 'cmp'),
-      N('vec_select', {}, 'sel'),
-      N('x_sink', {}, 'sink'),
-    ],
-    edges: [
-      E('src', 'x', 'f', 'x'),
-      E('r', 'v', 'sc', 'v'),
-      E('d', 'v', 'sc', 's'),
-      E('src', 'x', 'add', 'a'),
-      E('sc', 'v', 'add', 'b'),
-      E('src', 'x', 'p', 'x'),
-      E('sc', 'v', 'p', 'd'),
-      E('p', 'f', 'cmp', 'a'),
-      E('f', 'f', 'cmp', 'b'),
-      E('cmp', 'v', 'sel', 'c'),
-      E('add', 'v', 'sel', 'a'),
-      E('src', 'x', 'sel', 'b'),
-      E('sel', 'v', 'sink', 'x'),
-    ],
-  };
-}
-
-function compass(delta0 = 0.5) {
-  id = 0;
-  return {
-    nodes: [N('x_src', {}, 'src'), N('compass', { delta0 }, 'c'), N('x_sink', {}, 'sink')],
-    edges: [E('src', 'x', 'c', 'x'), E('c', 'xnew', 'sink', 'x')],
-  };
 }
 
 function bfgsBT(h = 1e-4, grad = 'grad_central') {
@@ -134,14 +94,54 @@ function newton(h = 1e-4, shift = 0, grad = 'grad_central') {
   return { nodes, edges };
 }
 
-function run(levelId, graph, label) {
-  const level = LEVEL_BY_ID[levelId];
+function compass(delta0 = 0.5) {
+  id = 0;
+  return {
+    nodes: [N('x_src', {}, 'src'), N('compass', { delta0 }, 'c'), N('x_sink', {}, 'sink')],
+    edges: [E('src', 'x', 'c', 'x'), E('c', 'xnew', 'sink', 'x')],
+  };
+}
+
+function randomSearch(delta = 1) {
+  id = 0;
+  return {
+    nodes: [
+      N('x_src', {}, 'src'),
+      N('f', {}, 'f'),
+      N('rand_vec', {}, 'r'),
+      N('num_const', { v: delta }, 'd'),
+      N('vec_scale', {}, 'sc'),
+      N('vec_add', {}, 'add'),
+      N('probe', {}, 'p'),
+      N('num_cmp', {}, 'cmp'),
+      N('vec_select', {}, 'sel'),
+      N('x_sink', {}, 'sink'),
+    ],
+    edges: [
+      E('src', 'x', 'f', 'x'),
+      E('r', 'v', 'sc', 'v'),
+      E('d', 'v', 'sc', 's'),
+      E('src', 'x', 'add', 'a'),
+      E('sc', 'v', 'add', 'b'),
+      E('src', 'x', 'p', 'x'),
+      E('sc', 'v', 'p', 'd'),
+      E('p', 'f', 'cmp', 'a'),
+      E('f', 'f', 'cmp', 'b'),
+      E('cmp', 'v', 'sel', 'c'),
+      E('add', 'v', 'sel', 'a'),
+      E('src', 'x', 'sel', 'b'),
+      E('sel', 'v', 'sink', 'x'),
+    ],
+  };
+}
+
+function run(level, graph, label) {
   const eng = new Engine(level, graph);
   eng.runAll();
   const r = eng.result();
   console.log(
-    levelId,
-    label.padEnd(22),
+    level.id.padEnd(4),
+    label.padEnd(20),
     r.status.padEnd(8),
     `${r.evals}/${level.budget}`.padEnd(9),
     'it',
@@ -151,44 +151,16 @@ function run(levelId, graph, label) {
   );
 }
 
-console.log('--- f1 saddle ---');
-run('f1', gdBT(), 'GD central');
-run('f1', momentumBT(0.9), 'momentum 0.9');
-run('f1', newton(1e-4, 0), 'Newton unshifted');
-run('f1', newton(1e-4, 3), 'Newton + 3I');
-run('f1', compass(0.5), 'compass 0.5');
-run('f1', compass(1.5), 'compass 1.5');
-
-console.log('--- f2 rough ---');
-run('f2', gdBT(1e-4), 'GD h=1e-4');
-run('f2', gdBT(0.3), 'GD h=0.3');
-run('f2', momentumBT(0.9, 0.3), 'momentum h=0.3');
-run('f2', compass(0.5), 'compass 0.5');
-run('f2', compass(1.0), 'compass 1.0');
-
-console.log('--- f3 nonsmooth ---');
-run('f3', gdBT(1e-4), 'GD central');
-run('f3', momentumBT(0.9, 1e-4), 'momentum');
-run('f3', compass(0.5), 'compass 0.5');
-run('f3', compass(1.0), 'compass 1.0');
-
-console.log('--- f4 needle ---');
-run('f4', gdBT(1e-4), 'GD central');
-run('f4', momentumBT(0.9, 1e-4), 'momentum');
-run('f4', bfgsBT(1e-4, 'grad_central'), 'BFGS central');
-run('f4', bfgsBT(1e-4, 'grad_analytic'), 'BFGS analytic');
-run('f4', newton(1e-3, 0), 'Newton FD');
-run('f4', newton(1e-3, 0, 'grad_analytic'), 'Newton analytic-grad');
-
-console.log('--- f5 rosenbrock unplugged ---');
-run('f5', gdBT(1e-4), 'GD central');
-run('f5', momentumBT(0.9, 1e-4), 'momentum');
-run('f5', bfgsBT(1e-4, 'grad_central'), 'BFGS central');
-run('f5', bfgsBT(1e-4, 'grad_analytic'), 'BFGS analytic');
-run('f5', newton(1e-3, 0), 'Newton FD');
-
-console.log('--- f6 rastrigin ---');
-run('f6', randomSearch(1), 'random δ=1');
-run('f6', randomSearch(2), 'random δ=2');
-run('f6', randomSearch(3), 'random δ=3');
-run('f6', starterGraph(LEVEL_BY_ID.f6), 'annealing starter');
+const workshop = LEVELS.filter((l) => l.sandbox);
+for (const level of workshop) {
+  console.log(`--- ${level.id} ${level.name} ---`);
+  run(level, gdBT(), 'GD + backtrack');
+  run(level, momentumBT(0.9), 'momentum');
+  if (!(level.libraryBlocks && !level.libraryBlocks.includes('bfgs'))) run(level, bfgsBT(), 'BFGS');
+  run(level, compass(0.5), 'compass');
+  run(level, newton(1e-4, 1e-3), 'damped Newton');
+  run(level, randomSearch(1), 'random δ=1');
+  if (level.id === 'f6') run(level, randomSearch(2), 'random δ=2');
+  run(level, starterGraph(level), 'starter');
+  console.log('');
+}
